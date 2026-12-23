@@ -127,7 +127,10 @@ func TestSecretsInsertValidation(t *testing.T) {
 	if _, isErr := call(`{"shape":"blob","line":"not a kv line"}`); !isErr {
 		t.Errorf("blob line without KEY= must be refused")
 	}
-	out, isErr := call(`{"shape":"apikeys","path":"[\"FLEET\",\"MCP\",\"TOKEN\"]","value":"v","dry_run":true}`)
+	if _, isErr := call(`{"shape":"apikeys","path":"[\"FLEET\",\"MCP\",\"TOKEN\"]","value":"v","dry_run":true}`); !isErr {
+		t.Errorf("comma-form path (sops reads it as one key) must be refused")
+	}
+	out, isErr := call(`{"shape":"apikeys","path":"[\"FLEET\"][\"MCP\"][\"TOKEN\"]","value":"v","dry_run":true}`)
 	if isErr || out["dry_run"] != true {
 		t.Errorf("dry_run should succeed without writing: %v", out)
 	}
