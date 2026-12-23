@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -32,6 +33,15 @@ type Config struct {
 	PublicURL    string
 	TailnetURL   string
 	HostName     string
+	// Upstream APIs on delphi that the namespaced tools read through. Loopback
+	// defaults: the fleet never dials a caller-supplied URL.
+	MailAtlasURL    string
+	AppflowURL      string
+	AppflowAPIURL   string
+	JobsURL         string
+	AgentTurnsURL   string
+	AppflowBearer   string
+	AgentTurnsToken string
 }
 
 func envOr(k, def string) string {
@@ -51,12 +61,24 @@ func loadConfig() *Config {
 		PublicURL:    strings.TrimSpace(os.Getenv("PUBLIC_URL")),
 		TailnetURL:   strings.TrimSpace(os.Getenv("TAILNET_URL")),
 		HostName:     h,
+		// Loopback upstream defaults (delphi): mail-atlas nginx vhost, appflow
+		// board (bearer-gated writes), the archive API behind it, job-db-scraper,
+		// and the xs agent-turns shim.
+		MailAtlasURL:    envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
+		AppflowURL:      envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
+		AppflowAPIURL:   envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
+		JobsURL:         envOr("FLEET_JOBS_URL", "http://127.0.0.1:8101"),
+		AgentTurnsURL:   envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
+		AppflowBearer:   strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
+		AgentTurnsToken: strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
 	}
 }
 
 // Server holds the config and the small caches the tools read through.
 type Server struct {
-	cfg *Config
+	cfg  *Config
+	once sync.Once
+	up   *upstreamSet
 }
 
 var tailnetRange = func() *net.IPNet {
@@ -151,8 +173,13 @@ func (s *Server) info(how string) map[string]any {
 		"public_url":  s.cfg.PublicURL,
 		"tailnet_url": s.cfg.TailnetURL,
 		"repo_dir":    s.cfg.RepoDir,
-		"tools":       toolNames(),
-		"how":         "POST JSON-RPC 2.0 to / : initialize, tools/list, tools/call",
+		"upstreams": map[string]any{
+			"mail_atlas": s.cfg.MailAtlasURL, "appflow": s.cfg.AppflowURL, "appflow_api": s.cfg.AppflowAPIURL,
+			"jobs": s.cfg.JobsURL, "agent_turns": s.cfg.AgentTurnsURL,
+			"appflow_bearer": s.cfg.AppflowBearer != "", "agent_turns_token": s.cfg.AgentTurnsToken != "",
+		},
+		"tools": toolNames(),
+		"how":   "POST JSON-RPC 2.0 to / : initialize, tools/list, tools/call",
 	}
 }
 

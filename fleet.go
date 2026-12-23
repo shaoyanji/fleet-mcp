@@ -272,7 +272,7 @@ func peerView(p *tsPeer) map[string]any {
 		ips = []string{}
 	}
 	out := map[string]any{
-		"hostname": p.HostName, "dns_name": p.DNSName, "os": p.OS, "online": p.Online,
+		"host": p.HostName, "dns_name": p.DNSName, "os": p.OS, "online": p.Online,
 		"ips": ips, "tags": tags, "exit_node": p.ExitNode, "path": path,
 		"cur_addr": p.CurAddr, "relay": p.Relay,
 	}

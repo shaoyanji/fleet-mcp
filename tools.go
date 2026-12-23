@@ -20,6 +20,10 @@ type tool struct {
 }
 
 func tools(s *Server) []tool {
+	return append(baseTools(s), extraTools(s)...)
+}
+
+func baseTools(s *Server) []tool {
 	return []tool{
 		{
 			Name: "fleet_hosts",
@@ -72,8 +76,8 @@ func tools(s *Server) []tool {
 			Name: "tailnet_ping",
 			Desc: "tailscale ping a peer from delphi: pong samples, each with latency, latency_ms, via and direct " +
 				"(true = direct path, false = DERP relay), plus top-level direct (any sample was direct) and sample_count. " +
-				"count (1-5, default 3) is the number of probes requested and is honoured (--until-direct=false, so it does " +
-				"not stop at the first direct pong). Required: host (a tailnet hostname). Read-only.",
+				"count (1-5, default 3) is the number of probes requested (echoed as count_requested) and is honoured " +
+				"(--until-direct=false, so it does not stop at the first direct pong). Required: host (a tailnet hostname). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -251,6 +255,7 @@ func (s *Server) toolFleetHosts(args json.RawMessage) (any, error) {
 		row := map[string]any{
 			"name": name, "role": str(h, "role"), "status": str(h, "status"), "kind": str(h, "kind"),
 			"arch": str(h, "arch"), "managed": boolOf(h, "managed"), "category": str(h, "category"),
+			"tailscale": boolOf(mapOf(h, "network"), "tailscale"),
 		}
 		if net := mapOf(h, "network"); net != nil {
 			row["lan_ip"] = str(net, "lan_ip")
@@ -371,14 +376,11 @@ func (s *Server) toolTailnetStatus(args json.RawMessage) (any, error) {
 		if a.OnlineOnly && !p.Online {
 			continue
 		}
-		pv := peerView(&p)
-		pv["host"] = p.HostName
-		rows = append(rows, pv)
+		rows = append(rows, peerView(&p))
 	}
 	self := ts.Self
 	self.Online = true
 	sv := peerView(&self)
-	sv["host"] = self.HostName
 	return map[string]any{
 		"backend_state":    ts.BackendState,
 		"magic_dns_suffix": ts.MagicDNSSuffix,
@@ -715,13 +717,11 @@ func (s *Server) toolSecretsInsert(args json.RawMessage) (any, error) {
 			"would_run": "task infra:secrets:insert:" + shape + " (" + insertChain(shape) + ")",
 			"note":      "nothing was written",
 		}
-		if shape == "blob" {
-			res["key"] = strings.SplitN(a.Line, "=", 2)[0]
-		}
 		if xerr != nil {
 			res["existence"] = "unknown: " + xerr.Error()
 		} else {
 			res["already_exists"] = exists
+			res["would_refuse"] = exists
 			if exists {
 				res["note"] = "nothing was written; the insert task would refuse (use an update task to change an existing key)"
 			}

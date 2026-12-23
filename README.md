@@ -60,3 +60,68 @@ go test ./...
 Dependencies at runtime: `tailscale`, `git`, `yq`, `sops`, `task` on PATH;
 `NIXCONFIG_DIR` pointing at the nixconfig checkout (default
 `/home/devji/Documents/nixconfig`).
+
+## Namespaced tools (v0.3.0)
+
+Three upstream surfaces on delphi's loopback, each behind a namespace. Base URLs
+come from the environment with loopback defaults — no tool takes a URL, so there
+is no SSRF surface; tokens (`APPFLOW_BOARD_BEARER`, `AGENT_TURNS_TOKEN`) stay
+server-side and are redacted from every error text.
+
+### mail_atlas_* — Mail Atlas (127.0.0.1:8085, `modules/services/mail-atlas/openapi.json`)
+
+| tool | OpenAPI operation(s) | notes |
+| --- | --- | --- |
+| `mail_atlas_overview` | GET /api/atlas-facets + GET /api/atlas-stats | one call, two ops |
+| `mail_atlas_next` | GET /api/atlas-next | lim 1-100 |
+| `mail_atlas_search` | GET /api/atlas-search | q required; box default inbox; snippet capped (snippet_chars) |
+| `mail_atlas_message` | GET /api/atlas-message | bodyPlain capped (max_chars, body_truncated/body_length) |
+| `mail_atlas_thread` | GET /api/atlas-thread | lim 1-200 |
+| `mail_atlas_taxonomy` | GET /api/atlas-taxonomy · GET /api/atlas-tags (with q) | taxonomy or tag completion |
+| `mail_atlas_analytics` | GET /api/atlas-analytics | days 0-3650 |
+| `mail_atlas_senders` | GET /api/atlas-senders | |
+| `mail_atlas_newsletters` | GET /api/atlas-newsletters | |
+| `mail_atlas_boxes` | GET /api/atlas-boxes | bounded here (box filter, off/lim, truncated) |
+| `mail_atlas_views` | GET /api/atlas-views · GET /api/atlas-view-run (with run_id) | |
+| `mail_atlas_actions` | GET /api/atlas-actions | status default pending |
+| `mail_atlas_commands` | GET /api/atlas-commands | |
+| `mail_atlas_act` *(mutating)* | POST /api/atlas-act | kind archive\|delete\|hermes; dry_run |
+| `mail_atlas_box_set` *(mutating)* | POST /api/atlas-box-set | dry_run |
+| `mail_atlas_close` *(mutating)* | POST /api/atlas-close · POST /api/atlas-command-close (target=command) | dry_run |
+| `mail_atlas_command` *(mutating)* | POST /api/atlas-command | dry_run |
+| `mail_atlas_view_save` *(mutating)* | POST /api/atlas-view-save | dry_run |
+| `mail_atlas_view_delete` *(mutating)* | DELETE /api/atlas-view-delete | dry_run |
+| `GET /openapi.json` | — | not a tool (the contract document itself) |
+
+### appflow_* — job pipeline (board 127.0.0.1:8462; API 127.0.0.1:8080; postings 8101)
+
+| tool | upstream | notes |
+| --- | --- | --- |
+| `appflow_applications` | GET /api/applications (board) | lim 1-500 |
+| `appflow_search` | GET /api/application-search (API directly — the board does not proxy it) | q required |
+| `appflow_pipeline` | GET /api/application-pipeline | |
+| `appflow_application` | GET /api/application-get?id= | id validated |
+| `appflow_application_mail` | GET /api/application-mail?applicationId= | |
+| `appflow_discovered` | GET /api/applications-discovered | |
+| `appflow_analytics` | GET /api/application-analytics | |
+| `appflow_employer_check` | GET /api/application-search + local normalisation | verdict new\|employer_exists\|duplicate_role |
+| `appflow_postings` | GET /api/postings (job-db-scraper) | limit 1-100 |
+| `appflow_posting` | GET /api/postings/{id} | description capped |
+| `appflow_posting_stats` | GET /api/stats (+ /api/sources) | |
+| `appflow_update` *(mutating)* | POST /api/application-update (bearer) | dry_run |
+| `appflow_upsert` *(mutating)* | POST /api/application-upsert (bearer) | dry_run |
+| `appflow_link` *(mutating)* | POST /api/application-link (bearer) | dry_run |
+| `appflow_unlink` *(mutating)* | POST /api/application-unlink (bearer) | dry_run |
+
+### agent_turns_* — xs agent-turns shim (127.0.0.1:8093)
+
+| tool | route | notes |
+| --- | --- | --- |
+| `agent_turns_list` | GET /v1/events | repo/subject/source filters, limit 1-200, since filter; scanned/truncated passthrough |
+| `agent_turns_get` | GET /v1/events?limit=200 + prefix match | frame id or client UUID prefix |
+| `agent_turns_notes` | GET /v1/notes | note/kind/status filters |
+| `agent_turns_health` | GET /healthz | no auth |
+| `agent_turns_post` *(mutating)* | POST /v1/events | fleet token (AGENT_TURNS_TOKEN), field rules checked locally, dry_run |
+
+The shim exposes no streaming route to adapt: the log is a snapshot read, so
+every call is bounded and terminates.
