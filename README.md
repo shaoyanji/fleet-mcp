@@ -21,14 +21,19 @@ from the sops secret `CLOUDFLARE`-style apikeys plane: `FLEET.MCP.TOKEN`).
 
 | tool | what it does |
 | --- | --- |
-| `fleet_hosts` | inventory.toml: hosts, role, status, kind, arch, managed, network + live tailnet online state; filters status/kind/managed/query |
+| `fleet_hosts` | inventory.toml: hosts, role, status, kind, arch, managed, network + live tailnet state (tailnet_matched, online, tailnet_ip, tailnet_peer, path); filters status/kind/managed/query |
 | `fleet_host` | one host: full inventory record + its tailnet peer (online, last seen, addresses, tags, path) |
 | `tailnet_status` | the tailnet as delphi sees it: self, every peer, online/offline counts, direct-or-relay path |
-| `tailnet_ping` | `tailscale ping` a peer: pong samples with latency and path |
-| `nixconfig_status` | the nixconfig checkout: branch, HEAD, subject, dirty files, ahead/behind upstream, secrets submodule |
+| `tailnet_ping` | `tailscale ping` a peer: pong samples with `latency_ms`, `via`, `direct` (probed with `--until-direct=false` so `count` is honoured) |
+| `nixconfig_status` | the nixconfig checkout: branch, HEAD, subject, dirty files, ahead/behind upstream, secrets submodule object `{path, sha, state, in_sync, ref}` |
 | `nixconfig_sync` | `git fetch --prune`; `mode=pull` fast-forwards when clean and strictly behind (refuses dirty/diverged), optional submodule update |
 | `secrets_list` | key paths of a sops file (never values) — `apikeys`, `secrets`, `taskfile`, `fullsecrets`, `pii` |
 | `secrets_insert` | insert a NEW secret through the repo's own `infra:secrets:insert:*` task (submodule commit+push, mirror+drift for secrets.yaml, parent commit+push); `dry_run` validates only; values are never echoed |
+
+Peer joins use the inventory's `tailscale_ip` first, then `tailscale_hostname`, then the
+inventory name; a Tailscale duplicate node (`penguin` vs `penguin-1`, same HostName) is
+resolved by exact MagicDNS label, then online, then most recent `last_seen`. `last_seen`
+is omitted for online peers (their Go zero time) and `tags` is always a list.
 
 Read-only tools never mutate. `secrets_insert` is the only mutating tool: it
 runs the same task a person runs, so the write proof, the commit, the mirror

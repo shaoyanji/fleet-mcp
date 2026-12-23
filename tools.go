@@ -24,9 +24,12 @@ func tools(s *Server) []tool {
 		{
 			Name: "fleet_hosts",
 			Desc: "List the fleet's hosts from inventory.toml (the compiled inventory: role, status, kind, arch, " +
-				"managed, category, network), with the tailnet's online state when tailscale answers. Optional filters: " +
-				"status (active|wip|preserved), kind (nixos|darwin|debian|wsl|...), managed (true|false), query (substring of " +
-				"name/role/category). Read-only.",
+				"managed, category, network), with the tailnet's online state when tailscale answers. A host whose " +
+				"inventory says network.tailscale=true always carries tailnet_matched (true/false) once tailscale answered: " +
+				"false means inventory claims a tailnet member that has no live peer (drift, e.g. a preserved host), never " +
+				"silently omitted. Matched rows also carry online, tailnet_ip, tailnet_peer (MagicDNS label) and path " +
+				"(direct|relay). Optional filters: status (active|wip|preserved), kind (nixos|darwin|debian|wsl|...), " +
+				"managed (true|false), query (substring of name/role/category). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -41,7 +44,8 @@ func tools(s *Server) []tool {
 		{
 			Name: "fleet_host",
 			Desc: "One host: the full inventory record (hardware, network, notes, role, status, kind, arch) plus its live " +
-				"tailnet peer (online, last seen, addresses, tags, path). Required: name (e.g. \"delphi\"). Read-only.",
+				"tailnet peer (online, last seen, addresses, tags, path; matched_by names the key that joined them — " +
+				"tailscale_ip beats tailscale_hostname beats the inventory name). Required: name (e.g. \"delphi\"). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -53,8 +57,9 @@ func tools(s *Server) []tool {
 		},
 		{
 			Name: "tailnet_status",
-			Desc: "The tailnet as delphi sees it: this node, every peer with online/last_seen/OS/addresses/tags/exit-node " +
-				"and the direct-or-relay path, plus online/offline counts. Read-only.",
+			Desc: "The tailnet as delphi sees it: this node, every peer with online/OS/addresses/tags/exit-node and the " +
+				"direct-or-relay path (last_seen only for offline peers; tags is always a list), plus online/offline " +
+				"counts. Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -65,8 +70,10 @@ func tools(s *Server) []tool {
 		},
 		{
 			Name: "tailnet_ping",
-			Desc: "tailscale ping a peer from delphi: pong samples with latency and whether the path is direct or via a DERP " +
-				"relay. Required: host (a tailnet hostname). Optional count 1-5 (default 3). Read-only.",
+			Desc: "tailscale ping a peer from delphi: pong samples, each with latency, latency_ms, via and direct " +
+				"(true = direct path, false = DERP relay), plus top-level direct (any sample was direct) and sample_count. " +
+				"count (1-5, default 3) is the number of probes requested and is honoured (--until-direct=false, so it does " +
+				"not stop at the first direct pong). Required: host (a tailnet hostname). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -80,7 +87,8 @@ func tools(s *Server) []tool {
 		{
 			Name: "nixconfig_status",
 			Desc: "The nixconfig checkout on this host: branch, HEAD sha and subject, commit time, dirty files, " +
-				"ahead/behind its upstream, and the secrets submodule status. Read-only.",
+				"ahead/behind its upstream, and the secrets submodule as an object {path, sha, state " +
+				"(ok|dirty|uninitialized|conflict), in_sync, ref, raw}. Read-only.",
 			Schema: map[string]any{"type": "object", "properties": map[string]any{}},
 			Run:    s.toolNixconfigStatus,
 		},
@@ -88,7 +96,8 @@ func tools(s *Server) []tool {
 			Name: "nixconfig_sync",
 			Desc: "Sync the nixconfig checkout: `git fetch --prune` (mode=fetch, the default) reports ahead/behind; " +
 				"mode=pull fast-forwards to the upstream when the tree is clean and strictly behind (refuses when dirty or " +
-				"diverged), then optionally updates submodules (submodules=true). Returns the state before and after.",
+				"diverged), then optionally updates submodules (submodules=true). Returns before, after_fetch and after " +
+				"(after = final state in every mode) plus action (fetched|up-to-date|fast-forwarded).",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -117,7 +126,9 @@ func tools(s *Server) []tool {
 				"parent (and the mirror for secrets.yaml). Mutating — it commits and pushes nixconfig. " +
 				"shape=apikeys (apikeys.yaml, default) needs the sops path [\"FLEET\"][\"MCP\"][\"TOKEN\"] (one bracket per level) + value; " +
 				"shape=outside (secrets.yaml, top-level/grouped key) needs path + value; shape=blob needs line KEY=VALUE " +
-				"(ai-services-shared-env). value/line never appear in the result; dry_run=true validates without writing.",
+				"(ai-services-shared-env). value/line never appear in the result; dry_run=true validates, reports " +
+				"already_exists for the target path/key (checked against the canonical sops file) and names the shape's " +
+				"commit/push chain, without writing.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
@@ -248,10 +259,16 @@ func (s *Server) toolFleetHosts(args json.RawMessage) (any, error) {
 				row["tailnet_hostname"] = th
 			}
 		}
-		if ts != nil {
-			if p := ts.find(name); p != nil {
+		if ts != nil && boolOf(mapOf(h, "network"), "tailscale") {
+			if p := s.joinPeer(ts, name, h); p != nil {
+				pv := peerView(p)
+				row["tailnet_matched"] = true
 				row["online"] = p.Online
 				row["tailnet_ip"] = firstString(anySlice(p.TailscaleIPs))
+				row["tailnet_peer"] = normHost(p.DNSName)
+				row["path"] = pv["path"]
+			} else {
+				row["tailnet_matched"] = false
 			}
 		}
 		rows = append(rows, row)
@@ -301,19 +318,34 @@ func (s *Server) toolFleetHost(args json.RawMessage) (any, error) {
 	}
 	out := map[string]any{"host": hv, "inventory_name": name}
 	if ts, err := s.tailnet(); err == nil {
-		if p := ts.find(name); p != nil {
-			out["tailnet"] = map[string]any{
-				"hostname": p.HostName, "dns_name": p.DNSName, "os": p.OS, "online": p.Online,
-				"last_seen": p.LastSeen, "ips": p.TailscaleIPs, "tags": p.Tags,
-				"exit_node": p.ExitNode, "cur_addr": p.CurAddr, "relay": p.Relay,
-			}
+		if p := s.joinPeer(ts, name, hv.(map[string]any)); p != nil {
+			pv := peerView(p)
+			pv["present"] = true
+			pv["matched_by"] = matchBy(ts, name, hv.(map[string]any), p)
+			out["tailnet"] = pv
 		} else {
-			out["tailnet"] = map[string]any{"present": false, "note": "no tailnet peer with this name"}
+			out["tailnet"] = map[string]any{"present": false, "note": "no tailnet peer matches this host's tailscale_ip, tailscale_hostname or name"}
 		}
 	} else {
 		out["tailnet"] = map[string]any{"error": err.Error()}
 	}
 	return out, nil
+}
+
+// matchBy names the inventory key that resolved the peer (for provenance).
+func matchBy(ts *tsStatus, name string, h map[string]any, p *tsPeer) string {
+	net := mapOf(h, "network")
+	if ip := str(net, "tailscale_ip"); ip != "" {
+		for _, have := range p.TailscaleIPs {
+			if have == ip {
+				return "tailscale_ip"
+			}
+		}
+	}
+	if th := str(net, "tailscale_hostname"); th != "" && (normHost(p.DNSName) == normHost(th) || normHost(p.HostName) == normHost(th)) {
+		return "tailscale_hostname"
+	}
+	return "name"
 }
 
 // ---- tailnet_status -------------------------------------------------------
@@ -339,35 +371,38 @@ func (s *Server) toolTailnetStatus(args json.RawMessage) (any, error) {
 		if a.OnlineOnly && !p.Online {
 			continue
 		}
-		path := "relay"
-		if p.CurAddr != "" {
-			path = "direct"
-		}
-		rows = append(rows, map[string]any{
-			"host": p.HostName, "dns_name": p.DNSName, "os": p.OS, "online": p.Online,
-			"last_seen": p.LastSeen, "ips": p.TailscaleIPs, "tags": p.Tags,
-			"exit_node": p.ExitNode, "path": path, "cur_addr": p.CurAddr, "relay": p.Relay,
-		})
+		pv := peerView(&p)
+		pv["host"] = p.HostName
+		rows = append(rows, pv)
 	}
-	selfOnline := ts.Self.Online
+	self := ts.Self
+	self.Online = true
+	sv := peerView(&self)
+	sv["host"] = self.HostName
 	return map[string]any{
 		"backend_state":    ts.BackendState,
 		"magic_dns_suffix": ts.MagicDNSSuffix,
-		"self": map[string]any{
-			"host": ts.Self.HostName, "dns_name": ts.Self.DNSName, "ips": ts.Self.TailscaleIPs,
-			"online": selfOnline, "os": ts.Self.OS,
-		},
-		"peers":         rows,
-		"peer_count":    len(peers),
-		"online":        online,
-		"offline":       len(peers) - online,
-		"listener_host": s.cfg.HostName,
+		"self":             sv,
+		"peers":            rows,
+		"peer_count":       len(peers),
+		"online":           online,
+		"offline":          len(peers) - online,
+		"listener_host":    s.cfg.HostName,
 	}, nil
 }
 
 // ---- tailnet_ping ---------------------------------------------------------
 
 var pongRe = regexp.MustCompile(`^pong from (.*?) \((.*?)\) via (.*?) in (.+)$`)
+
+// parseLatency turns "112ms" / "1.2s" (tailscale's own formats) into a number.
+func parseLatency(s string) (float64, bool) {
+	s = strings.TrimSpace(s)
+	if d, err := time.ParseDuration(s); err == nil {
+		return float64(d.Microseconds()) / 1000, true
+	}
+	return 0, false
+}
 
 func (s *Server) toolTailnetPing(args json.RawMessage) (any, error) {
 	var a struct {
@@ -389,10 +424,11 @@ func (s *Server) toolTailnetPing(args json.RawMessage) (any, error) {
 		n = 5
 	}
 	start := time.Now()
-	out, code, err := run(25*time.Second, "", nil, "tailscale", "ping", "-c", fmt.Sprint(n), "--timeout", "5s", host)
-	res := map[string]any{"host": host, "ok": code == 0, "elapsed_ms": time.Since(start).Milliseconds()}
+	out, code, err := run(25*time.Second, "", nil, "tailscale", "ping", "-c", fmt.Sprint(n), "--timeout", "5s", "--until-direct=false", host)
+	res := map[string]any{"host": host, "ok": code == 0, "count_requested": n, "elapsed_ms": time.Since(start).Milliseconds()}
 	samples := []map[string]any{}
 	last := ""
+	anyDirect := false
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -400,10 +436,20 @@ func (s *Server) toolTailnetPing(args json.RawMessage) (any, error) {
 		}
 		last = line
 		if m := pongRe.FindStringSubmatch(line); m != nil {
-			samples = append(samples, map[string]any{"from": m[1], "ip": m[2], "via": m[3], "latency": m[4]})
+			direct := m[3] != "" && !strings.Contains(m[3], "DERP")
+			s := map[string]any{"from": m[1], "ip": m[2], "via": m[3], "latency": m[4], "direct": direct}
+			if ms, ok := parseLatency(m[4]); ok {
+				s["latency_ms"] = ms
+			}
+			samples = append(samples, s)
+			if direct {
+				anyDirect = true
+			}
 		}
 	}
 	res["samples"] = samples
+	res["sample_count"] = len(samples)
+	res["direct"] = anyDirect
 	res["last_line"] = last
 	if code != 0 {
 		res["error"] = err.Error()
@@ -449,7 +495,9 @@ func (s *Server) toolNixconfigSync(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := map[string]any{"mode": mode, "before": before, "after_fetch": afterFetch}
+	// before / after_fetch / after: after is the final state in every mode, so
+	// a caller reads res.after without branching on mode.
+	res := map[string]any{"mode": mode, "before": before, "after_fetch": afterFetch, "after": afterFetch}
 	if mode == "fetch" {
 		res["action"] = "fetched"
 		return res, nil
@@ -560,6 +608,50 @@ func (s *Server) toolSecretsList(args json.RawMessage) (any, error) {
 	return map[string]any{"file": file, "count": len(paths), "paths": paths, "note": "key paths only; values are never returned"}, nil
 }
 
+// insertChain is the commit/push step an insert shape runs, in its own words.
+func insertChain(shape string) string {
+	switch shape {
+	case "apikeys":
+		return "submodule commit+push, parent gitlink commit+push; apikeys.yaml has no mirror"
+	case "blob":
+		return "submodule commit+push, mirror sync to modules/secrets.yaml, drift gate, parent commit+push"
+	case "outside":
+		return "submodule commit+push, mirror sync to modules/secrets.yaml, drift gate, parent commit+push"
+	}
+	return ""
+}
+
+// secretExists is the pre-flight an agent wants before a mutating insert:
+// does the target path (or blob KEY) already hold a value in the canonical file?
+func (s *Server) secretExists(shape, path, line string) (bool, error) {
+	file, xpath := "secrets.yaml", path
+	if shape == "apikeys" {
+		file = "apikeys.yaml"
+	}
+	if shape == "blob" {
+		xpath = "[\"ai-services-shared-env\"]"
+	}
+	full := filepath.Join(s.cfg.RepoDir, "modules", "secrets", file)
+	out, code, err := run(30*time.Second, s.cfg.RepoDir, nil, "sops", "-d", "--extract", xpath, full)
+	if code != 0 {
+		// sops exits non-zero when the path does not exist — that is "not present".
+		if strings.Contains(err.Error(), "not found") {
+			return false, nil
+		}
+		return false, err
+	}
+	if shape == "blob" {
+		key := strings.SplitN(line, "=", 2)[0]
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.HasPrefix(ln, key+"=") {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	return strings.TrimSpace(out) != "", nil
+}
+
 // ---- secrets_insert -------------------------------------------------------
 
 var blobLineRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
@@ -616,11 +708,25 @@ func (s *Server) toolSecretsInsert(args json.RawMessage) (any, error) {
 		}
 	}
 	if a.DryRun {
-		return map[string]any{
-			"ok": true, "dry_run": true, "shape": shape, "path": a.Path, "line_key": strings.SplitN(a.Line, "=", 2)[0],
-			"would_run": "task infra:secrets:insert:" + shape + " (submodule commit+push, mirror+drift for secrets.yaml, parent commit+push)",
+		exists, xerr := s.secretExists(shape, a.Path, a.Line)
+		res := map[string]any{
+			"ok": true, "dry_run": true, "shape": shape, "path": a.Path,
+			"line_key":  strings.SplitN(a.Line, "=", 2)[0],
+			"would_run": "task infra:secrets:insert:" + shape + " (" + insertChain(shape) + ")",
 			"note":      "nothing was written",
-		}, nil
+		}
+		if shape == "blob" {
+			res["key"] = strings.SplitN(a.Line, "=", 2)[0]
+		}
+		if xerr != nil {
+			res["existence"] = "unknown: " + xerr.Error()
+		} else {
+			res["already_exists"] = exists
+			if exists {
+				res["note"] = "nothing was written; the insert task would refuse (use an update task to change an existing key)"
+			}
+		}
+		return res, nil
 	}
 	// The secret travels in the child's environment (never argv, never a
 	// Taskfile template on the command line). PATH is not secret, so the

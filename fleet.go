@@ -114,12 +114,14 @@ type tsStatus struct {
 	Peer           map[string]tsPeer `json:"Peer"`
 }
 
-func shortName(host string) string {
+// normHost is the join key: lowercase, the first DNS label, spaces to dashes
+// (a peer's HostName can be "moto g35 5G" while its DNSName is "moto-g35-5g").
+func normHost(host string) string {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if i := strings.Index(h, "."); i > 0 {
 		h = h[:i]
 	}
-	return h
+	return strings.ReplaceAll(h, " ", "-")
 }
 
 func (s *Server) tailnet() (*tsStatus, error) {
@@ -149,36 +151,194 @@ func (st *tsStatus) peers() []tsPeer {
 	return out
 }
 
-func (st *tsStatus) find(host string) *tsPeer {
-	want := shortName(host)
-	if shortName(st.Self.HostName) == want || shortName(st.Self.DNSName) == want {
-		self := st.Self
-		self.Online = true
-		return &self
-	}
+// allPeers is self plus every peer (self's Online is true by construction).
+func (st *tsStatus) allPeers() []tsPeer {
+	self := st.Self
+	self.Online = true
+	out := make([]tsPeer, 0, len(st.Peer)+1)
+	out = append(out, self)
 	for _, p := range st.Peer {
-		if shortName(p.HostName) == want || shortName(p.DNSName) == want {
+		out = append(out, p)
+	}
+	return out
+}
+
+func peerLastSeen(p tsPeer) time.Time {
+	t, _ := time.Parse(time.RFC3339Nano, p.LastSeen)
+	return t
+}
+
+// find resolves a hostname to one peer. Tailscale keeps duplicates when a
+// machine re-registers ("penguin" and "penguin-1", both HostName "penguin"),
+// so every candidate is scored and the best wins: DNSName exact (3) beats
+// HostName exact (2) beats a "-N" duplicate (1); ties go online first, then
+// the most recent LastSeen.
+func (st *tsStatus) find(host string) *tsPeer {
+	want := normHost(host)
+	if want == "" {
+		return nil
+	}
+	var best *tsPeer
+	var bestScore int
+	var bestOnline bool
+	var bestSeen time.Time
+	for _, p := range st.allPeers() {
+		dn, hn := normHost(p.DNSName), normHost(p.HostName)
+		score := 0
+		switch {
+		case dn == want:
+			score = 3
+		case hn == want:
+			score = 2
+		case strings.HasPrefix(dn, want+"-") && isSuffixNum(dn[len(want)+1:]):
+			score = 1
+		}
+		if score == 0 {
+			continue
+		}
+		seen := peerLastSeen(p)
+		better := score > bestScore ||
+			(score == bestScore && p.Online && !bestOnline) ||
+			(score == bestScore && p.Online == bestOnline && seen.After(bestSeen))
+		if better {
 			pp := p
-			return &pp
+			best, bestScore, bestOnline, bestSeen = &pp, score, p.Online, seen
+		}
+	}
+	return best
+}
+
+func isSuffixNum(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func (st *tsStatus) findByIP(ip string) *tsPeer {
+	ip = strings.TrimSpace(ip)
+	if ip == "" {
+		return nil
+	}
+	for _, p := range st.allPeers() {
+		for _, have := range p.TailscaleIPs {
+			if have == ip {
+				pp := p
+				return &pp
+			}
 		}
 	}
 	return nil
 }
 
+// joinPeer resolves the inventory record to its tailnet peer: the inventory's
+// tailscale_ip is the strongest key (it survives renames), then
+// tailscale_hostname (the phone's tailnet name differs from its inventory
+// name), then the inventory name itself.
+func (s *Server) joinPeer(ts *tsStatus, name string, h map[string]any) *tsPeer {
+	if ts == nil {
+		return nil
+	}
+	net := mapOf(h, "network")
+	if p := ts.findByIP(str(net, "tailscale_ip")); p != nil {
+		return p
+	}
+	if th := str(net, "tailscale_hostname"); th != "" {
+		if p := ts.find(th); p != nil {
+			return p
+		}
+	}
+	return ts.find(name)
+}
+
+// peerView is the one tailnet shape every tool returns: path, no Go zero time
+// for an online peer (its LastSeen is 0001-01-01), tags always a list.
+func peerView(p *tsPeer) map[string]any {
+	path := "relay"
+	if p.CurAddr != "" {
+		path = "direct"
+	}
+	tags := p.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	ips := p.TailscaleIPs
+	if ips == nil {
+		ips = []string{}
+	}
+	out := map[string]any{
+		"hostname": p.HostName, "dns_name": p.DNSName, "os": p.OS, "online": p.Online,
+		"ips": ips, "tags": tags, "exit_node": p.ExitNode, "path": path,
+		"cur_addr": p.CurAddr, "relay": p.Relay,
+	}
+	if ts := peerLastSeen(*p); !ts.IsZero() && !p.Online {
+		out["last_seen"] = ts.UTC().Format(time.RFC3339)
+	}
+	return out
+}
+
 // ---- git (nixconfig checkout) --------------------------------------------
 
 type repoState struct {
-	Dir       string   `json:"dir"`
-	Branch    string   `json:"branch"`
-	Head      string   `json:"head"`
-	Subject   string   `json:"subject"`
-	Committed string   `json:"committed_at"`
-	Dirty     bool     `json:"dirty"`
-	DirtyList []string `json:"dirty_files,omitempty"`
-	Ahead     int      `json:"ahead"`
-	Behind    int      `json:"behind"`
-	Upstream  string   `json:"upstream,omitempty"`
-	Submodule string   `json:"submodule,omitempty"`
+	Dir       string          `json:"dir"`
+	Branch    string          `json:"branch"`
+	Head      string          `json:"head"`
+	Subject   string          `json:"subject"`
+	Committed string          `json:"committed_at"`
+	Dirty     bool            `json:"dirty"`
+	DirtyList []string        `json:"dirty_files,omitempty"`
+	Ahead     int             `json:"ahead"`
+	Behind    int             `json:"behind"`
+	Upstream  string          `json:"upstream,omitempty"`
+	Submodule *submoduleState `json:"submodule,omitempty"`
+}
+
+// submoduleState is the parsed `git submodule status` line, so an agent never
+// has to read the leading +/- char out of a raw string: state is ok,
+// uninitialized, dirty (checkout differs from the index) or conflict, and
+// in_sync is true only for ok.
+type submoduleState struct {
+	Path   string `json:"path"`
+	SHA    string `json:"sha"`
+	State  string `json:"state"`
+	InSync bool   `json:"in_sync"`
+	Ref    string `json:"ref,omitempty"`
+	Raw    string `json:"raw"`
+}
+
+func parseSubmoduleStatus(line string) *submoduleState {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return nil
+	}
+	s := &submoduleState{Raw: line}
+	state := "ok"
+	switch line[0] {
+	case '+':
+		state = "dirty"
+	case '-':
+		state = "uninitialized"
+	case 'U':
+		state = "conflict"
+	}
+	if line[0] == '+' || line[0] == '-' || line[0] == 'U' {
+		line = line[1:]
+	}
+	fields := strings.Fields(line)
+	if len(fields) >= 2 {
+		s.SHA, s.Path = fields[0], fields[1]
+		if i := strings.Index(line, "("); i > 0 {
+			s.Ref = strings.TrimSuffix(strings.TrimSpace(line[i+1:]), ")")
+		}
+	}
+	s.State = state
+	s.InSync = state == "ok"
+	return s
 }
 
 func (s *Server) git(args ...string) (string, error) {
@@ -225,7 +385,7 @@ func (s *Server) repoState() (*repoState, error) {
 		}
 	}
 	if sub, err := s.git("submodule", "status", "modules/secrets"); err == nil && sub != "" {
-		st.Submodule = strings.TrimSpace(sub)
+		st.Submodule = parseSubmoduleStatus(sub)
 	}
 	return st, nil
 }
