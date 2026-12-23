@@ -115,14 +115,14 @@ func tools(s *Server) []tool {
 			Desc: "Insert a NEW secret through the fleet's own task (infra:secrets:insert:*): it writes the canonical file in " +
 				"the secrets submodule, proves the write without printing the value, commits+pushes the submodule and the " +
 				"parent (and the mirror for secrets.yaml). Mutating — it commits and pushes nixconfig. " +
-				"shape=apikeys (apikeys.yaml, default) needs path like [\"FLEET\",\"MCP\",\"TOKEN\"] + value; " +
+				"shape=apikeys (apikeys.yaml, default) needs the sops path [\"FLEET\"][\"MCP\"][\"TOKEN\"] (one bracket per level) + value; " +
 				"shape=outside (secrets.yaml, top-level/grouped key) needs path + value; shape=blob needs line KEY=VALUE " +
 				"(ai-services-shared-env). value/line never appear in the result; dry_run=true validates without writing.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
 					"shape":      map[string]any{"type": "string", "enum": []string{"apikeys", "outside", "blob"}, "description": "Which insert task: apikeys (default) | outside | blob."},
-					"path":       map[string]any{"type": "string", "description": "Bracket path for apikeys/outside, e.g. [\"FLEET\",\"MCP\",\"TOKEN\"]."},
+					"path":       map[string]any{"type": "string", "description": "sops bracket path, one bracket per level: [\"FLEET\"][\"MCP\"][\"TOKEN\"] (NOT [\"A\",\"B\"], which sops reads as a single key name)."},
 					"value":      map[string]any{"type": "string", "description": "The secret value (single line; never echoed back)."},
 					"line":       map[string]any{"type": "string", "description": "For shape=blob: the full KEY=VALUE line."},
 					"commit_msg": map[string]any{"type": "string", "description": "Optional git commit message for the submodule and parent commits."},
@@ -564,6 +564,10 @@ func (s *Server) toolSecretsList(args json.RawMessage) (any, error) {
 
 var blobLineRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 
+// sopsPathRe is sops' bracket path: one bracket per nesting level, each a
+// quoted key. ["A","B"] is not two levels — sops reads it as one key name.
+var sopsPathRe = regexp.MustCompile(`^(\["[^"\]]+"\])+$`)
+
 func redact(out, secret string) string {
 	if secret != "" && len(secret) >= 4 {
 		out = strings.ReplaceAll(out, secret, "<redacted>")
@@ -602,10 +606,10 @@ func (s *Server) toolSecretsInsert(args json.RawMessage) (any, error) {
 		secret = a.Line
 	default:
 		if strings.TrimSpace(a.Path) == "" {
-			return nil, fmt.Errorf("secrets_insert: path is required for shape=%s (e.g. [\"FLEET\",\"MCP\",\"TOKEN\"])", shape)
+			return nil, fmt.Errorf("secrets_insert: path is required for shape=%s (sops bracket path, e.g. [\"FLEET\"][\"MCP\"][\"TOKEN\"])", shape)
 		}
-		if !strings.HasPrefix(strings.TrimSpace(a.Path), "[") {
-			return nil, fmt.Errorf("secrets_insert: path must be a bracket path like [\"FLEET\",\"MCP\",\"TOKEN\"]")
+		if !sopsPathRe.MatchString(strings.TrimSpace(a.Path)) {
+			return nil, fmt.Errorf("secrets_insert: path must be sops bracket syntax, one bracket per level: [\"FLEET\"][\"MCP\"][\"TOKEN\"] (a comma list like [\"A\",\"B\"] names one key, not two levels)")
 		}
 		if a.Value == "" || strings.ContainsAny(a.Value, "\n\r") {
 			return nil, fmt.Errorf("secrets_insert: value is required, single line")
