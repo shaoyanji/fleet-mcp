@@ -1,6 +1,6 @@
 ---
 name: fleet-mcp
-description: Use when you need live fleet facts, nixconfig tree reads, agent-pane dispatch, Agent Turns or the fleet ledger through the fleet-mcp MCP server on delphi (63 tools); covers auth, dry-run safety and the tool map.
+description: Use when you need live fleet facts, nixconfig tree reads, agent-pane dispatch, Agent Turns or the fleet ledger through the fleet-mcp MCP server on delphi (64 tools); covers auth, dry-run safety and the tool map.
 ---
 
 # fleet-mcp
@@ -9,6 +9,8 @@ description: Use when you need live fleet facts, nixconfig tree reads, agent-pan
 
 - Use it for live fleet state (hosts, tailnet, nixconfig checkout, sentinel,
   services, tasks) instead of ssh, grep or reading files on hosts.
+- Use `fleet_tree` first for "who is working on what, across which machines":
+  one bounded read of host -> lanes -> running work and sentinel state.
 - Use it to read or post Agent Turns, inspect agent panes, or hand a task to a
   lane (`fleet_agent_dispatch`, `agent_hermes`).
 - Do not use it for secret values (`secrets_list` returns key paths only).
@@ -62,7 +64,7 @@ description: Use when you need live fleet facts, nixconfig tree reads, agent-pan
 5. Quote store/tool facts, not memory. If a tool refuses or is unavailable,
    report that state.
 
-## Tool map (63)
+## Tool map (64)
 
 ### Fleet and tailnet (4)
 
@@ -97,6 +99,14 @@ Mutating: `appflow_update`, `appflow_upsert`, `appflow_link`, `appflow_unlink`.
 `agent_turns_list`, `agent_turns_get`, `agent_turns_notes`,
 `agent_turns_health`, `agent_turns_post` *(mutating)*, `fleet_sentinel`,
 `fleet_services`, `fleet_wake` *(mutating)*, `fleet_shutdown` *(mutating)*.
+
+### Dendritic harness (1)
+
+`fleet_tree`: the whole harness as one read-only tree (branches = inventory
+hosts, twigs = lanes from the pane roster + live tmux, leaves = newest
+unresolved turn per subject + sentinel state). Bounds: depth 1-3 (default 2),
+limit 1-100 (default 30), stale_days 1-90; `truncated` says a bound cut rows;
+`hosts` filters. Secrets are redacted; nothing is written.
 
 ### Agent fleet director (7)
 

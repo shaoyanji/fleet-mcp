@@ -163,3 +163,16 @@ false` refuses cleanly while `dry_run: true` still validates. The relay is
 key (`command=".../fleet-power-helper",restrict`) that can only run
 `wake|probe|guards|shutdown <host>` against the compiled inventory table.
 
+
+## v0.5.0 / v0.6.0 — agent fleet director and the dendritic harness (63 -> 64 tools)
+
+v0.5.0 added the director plane (7 tools): `fleet_panes`, `fleet_pane_tail`,
+`agent_turns_queue`, `agent_turns_reap`, `agent_turns_note_post`,
+`fleet_agent_dispatch`, `agent_hermes`. Mutating director tools default
+`dry_run: true` and need `FLEET_AGENT_CONTROL_ENABLED=true`.
+
+v0.6.0 adds the first dendritic harness slice, `fleet_tree` (64th tool, read-only):
+
+| tool | what |
+| --- | --- |
+| `fleet_tree` | one tree assembled server-side: branches = compiled inventory hosts (+ tailnet online), twigs = pane roster lanes + live tmux windows (+ backoff at depth 3), leaves = newest unresolved agent turn per subject from the xs ledger and the sentinel self/peer state. Bounds: `depth` 1-3 (default 2), `limit` 1-100 (default 30, also the work rows per host cap), `stale_days` 1-90, optional `hosts`. `truncated=true` when a bound cuts rows; `sources` names any unreachable input; every string is redacted and nothing is written. Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). |

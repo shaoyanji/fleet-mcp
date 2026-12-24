@@ -107,6 +107,13 @@ func redactAny(v any) any {
 			t[i] = redactAny(t[i])
 		}
 		return t
+	case []map[string]any:
+		for i := range t {
+			for k := range t[i] {
+				t[i][k] = redactAny(t[i][k])
+			}
+		}
+		return t
 	case map[string]any:
 		for k := range t {
 			t[k] = redactAny(t[k])
