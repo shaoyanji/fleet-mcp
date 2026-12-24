@@ -17,6 +17,9 @@ The token is `FLEET_MCP_TOKEN` in the environment (the systemd unit reads it
 from the sops secret `CLOUDFLARE`-style apikeys plane: `FLEET.MCP.TOKEN`).
 `FLEET_MCP_TAILNET_ALLOW=0` disables the tailnet bypass.
 
+Agent procedure (when to call, auth, dry-run safety, full tool map):
+[`skills/fleet-mcp/SKILL.md`](skills/fleet-mcp/SKILL.md).
+
 ## Tools
 
 | tool | what it does |
@@ -55,6 +58,16 @@ drift gate and the push come with it.
 ```sh
 CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(git describe --tags)" -o fleet-mcp .
 go test ./...
+```
+
+Or with Nix (flake, `x86_64-linux` and `aarch64-linux`):
+
+```sh
+nix build .#fleet-mcp            # packages.<system>.default / .fleet-mcp
+./result/bin/fleet-mcp --version
+nix run .#                     # apps.<system>.default
+nix build .#checks.x86_64-linux.test
+nix develop                    # go + gopls
 ```
 
 Dependencies at runtime: `tailscale`, `git`, `yq`, `sops`, `task` on PATH;

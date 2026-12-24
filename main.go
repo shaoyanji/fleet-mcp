@@ -13,6 +13,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -424,6 +425,10 @@ func newMux(s *Server) *http.ServeMux {
 }
 
 func main() {
+	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
+		fmt.Println("fleet-mcp " + version)
+		return
+	}
 	cfg := loadConfig()
 	if cfg.Token == "" {
 		log.Printf("fleet-mcp: FLEET_MCP_TOKEN is unset — every caller is allowed (tailnet-only deployment)")
