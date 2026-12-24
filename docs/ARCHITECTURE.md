@@ -46,6 +46,29 @@ The tool is built on Go stdlib only and reuses the existing readers:
 `inventory()`, `paneDecls()`, `liveWindows()`, `backoffState()`,
 `fetchTurnEvents()`, `fetchSentinel()`, `tailnet()`.
 
+## Slice 2 — `fleet_lease` (v0.7.0, leases)
+
+`fleet_lease(action: list|acquire|renew|release, resource, holder, ttl_minutes,
+reason, force, dry_run)` is the harness-wide time-bounded claim:
+
+- **resource keys** are typed only: `host:<name>`, `pane:<name>` (checked
+  against `inventory.toml`), `path:<repo-rel>` (repo-relative, no escape) and
+  `job:<id>`. At most one active lease per resource.
+- **store**: `~/.local/state/fleet-mcp/leases.json` (or `FLEET_LEASE_STATE`),
+  `flock` on `<state>.lock` around read-modify-write, atomic temp/fsync/rename.
+- **expiry**: TTL defaults to 30 minutes, max 240; expired leases are pruned
+  and each drop is audited on read and write. There is no daemon.
+- **mutations** default `dry_run=true` and need
+  `FLEET_AGENT_CONTROL_ENABLED=true`. Same-holder acquire/renew is idempotent
+  (keeps `acquired_at`; refreshes `renewed_at`/`expires_at`). Another holder's
+  lease needs `force=true` plus a non-empty `reason`; the override is audited.
+- **tree**: `fleet_tree` shows active leases as leaves under the matching
+  host, the lane's host, or the control host (`path:`/`job:`), with a `leases`
+  source and count.
+- **guards**: `fleet_agent_dispatch` checks `pane:<lane>` and `path:<claim>`;
+  `fleet_wake` and `fleet_shutdown` check `host:<host>`. Same holder or
+  `force=true` passes; a forced bypass is audited.
+
 ## Later slices (named, not built yet)
 
 - **`fleet_dispatch`** — hand one subject to a lane on a named machine. The
@@ -54,12 +77,6 @@ The tool is built on Go stdlib only and reuses the existing readers:
   a leaf subject + branch host + twig lane, honour claim conflicts across the
   whole tree, and record the assignment on the ledger. Dry-run first, still
   gated by `FLEET_AGENT_CONTROL_ENABLED`.
-- **harness-wide leases** — a lease is a time-bounded claim on a subject or
-  path held across hosts, so two lanes on two machines cannot take the same
-  work. Stored on the ledger (or a lease record beside it), read by
-  `fleet_tree` as a leaf state, enforced by `fleet_dispatch` and
-  `agent_turns_post`/`agent_turns_queue`. No new external dependency is
-  planned; the ledger is the store.
 - **deeper tree views** — per-branch service twigs joined from `fleet_services`
   and gate leaves from `nixconfig_check` results, if the operator asks for
   them. Slice 1 keeps the join cheap and the payload bounded.

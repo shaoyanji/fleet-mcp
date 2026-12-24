@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -32,9 +33,10 @@ type dispatchGuard struct {
 	DryRun     bool
 }
 
-func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []string, conflicts []map[string]any, nudgeLine string, reason string) {
+func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []string, conflicts []map[string]any, nudgeLine string, reason string, leaseConflicts []map[string]any) {
 	guards = []string{}
 	conflicts = []map[string]any{}
+	leaseConflicts = []map[string]any{}
 	if !s.cfg.AgentControlEnabled {
 		guards = append(guards, "control-disabled")
 	}
@@ -147,8 +149,35 @@ func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []st
 			}
 		}
 	}
+	// v0.7.0 pre-flight: active leases on pane:<lane> and path:<claim>.
+	// Same holder passes; force=true bypasses and the bypass is audited.
+	paneResource := "pane:" + strings.ToLower(strings.TrimSpace(d.Pane))
+	if decl != nil && decl.Name != "" {
+		paneResource = "pane:" + decl.Name
+	}
+	leaseResources := []string{paneResource}
+	for _, c := range d.Claims {
+		clean := path.Clean(c)
+		if !strings.HasPrefix(c, "/") && clean != "." && clean != ".." && !strings.HasPrefix(clean, "../") {
+			leaseResources = append(leaseResources, "path:"+clean)
+		}
+	}
+	if lc, _, _, lerr := s.leaseConflicts(leaseResources, d.Source); lerr != nil {
+		guards = append(guards, "lease-unavailable")
+		if reason == "" {
+			reason = "lease-unavailable: could not read the lease store"
+		}
+	} else {
+		leaseConflicts = lc
+		if len(leaseConflicts) > 0 && !d.Force {
+			guards = append(guards, "lease-conflict")
+			if reason == "" {
+				reason = "lease-conflict: an active lease on the pane or a claim belongs to another holder"
+			}
+		}
+	}
 	nudgeLine = fmt.Sprintf("xs %s CLAIM=%s ACTION=%s — detail on the ledger", d.Subject, strings.Join(d.Claims, ","), d.Action)
-	return guards, conflicts, nudgeLine, reason
+	return guards, conflicts, nudgeLine, reason, leaseConflicts
 }
 
 func (s *Server) appendAgentAudit(entry map[string]any) bool {
@@ -264,13 +293,13 @@ func (s *Server) toolFleetAgentDispatch(args json.RawMessage) (any, error) {
 		Action: action, Rationale: rationale, Mode: mode, Source: source,
 		Force: a.Force, AllowClaim: a.AllowClaimOverlap, DryRun: dryRun,
 	}
-	guards, conflicts, nudgeLine, reason := s.dispatchPreflight(d, decl)
+	guards, conflicts, nudgeLine, reason, leaseConflicts := s.dispatchPreflight(d, decl)
 	wouldRefuse := len(guards) > 0
 	res := map[string]any{
 		"ok": true, "dry_run": dryRun, "pane": pane, "target_window": target,
 		"mode": mode, "subject": subject, "claims": claims, "action": action,
 		"source": source, "force": a.Force, "allow_claim_overlap": a.AllowClaimOverlap,
-		"guards": guards, "conflicts": conflicts, "would_refuse": wouldRefuse,
+		"guards": guards, "conflicts": conflicts, "lease_conflicts": leaseConflicts, "would_refuse": wouldRefuse,
 		"nudge_line": nudgeLine, "control_enabled": s.cfg.AgentControlEnabled,
 	}
 	if reason != "" {
@@ -357,6 +386,13 @@ func (s *Server) toolFleetAgentDispatch(args json.RawMessage) (any, error) {
 		"backoff_escalated": backoffOK,
 	}
 	auditLogged := s.appendAgentAudit(entry)
+	if len(leaseConflicts) > 0 && a.Force {
+		res["lease_override_audited"] = s.leaseAudit(map[string]any{
+			"action": "lease_override_guard", "tool": "fleet_agent_dispatch",
+			"actor": source, "pane": pane, "subject": subject,
+			"lease_conflicts": leaseConflicts, "force": true,
+		})
+	}
 	res["dry_run"] = false
 	res["nudged"] = true
 	res["xs_frame_id"] = xsFrameID

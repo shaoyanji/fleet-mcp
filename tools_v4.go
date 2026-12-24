@@ -120,11 +120,13 @@ func v4Tools(s *Server) []tool {
 				"command and never sends a packet. If the host is already online on the tailnet it returns already_online=true, " +
 				"packet_sent=false. dry_run=false needs FLEET_POWER_ENABLED=true on delphi. wait_seconds 0-120 polls " +
 				"tailnet reachability every 5 s and reports reachable_after_sec and status awake|timeout_no_link. " +
+				"An active host:<host> lease held by another holder refuses (force=true overrides, audited). " +
 				"Mutating: pass dry_run=false to actually wake.",
 			Schema: obj(map[string]any{
 				"host":         pStr("Inventory host name, e.g. eisen."),
 				"dry_run":      pBool("Validate only (default true). false sends the magic packet."),
 				"wait_seconds": pInt("Poll for reachability up to this many seconds, 0-120 (default 0)."),
+				"force":        pBool("Override an active host:<host> lease held by another holder (audited)."),
 			}, "host"),
 			Run: s.toolFleetWake,
 		},

@@ -164,7 +164,7 @@ key (`command=".../fleet-power-helper",restrict`) that can only run
 `wake|probe|guards|shutdown <host>` against the compiled inventory table.
 
 
-## v0.5.0 / v0.6.0 — agent fleet director and the dendritic harness (63 -> 64 tools)
+## v0.5.0 / v0.6.0 — agent fleet director and the dendritic harness (63 -> 64 tools, now 65)
 
 v0.5.0 added the director plane (7 tools): `fleet_panes`, `fleet_pane_tail`,
 `agent_turns_queue`, `agent_turns_reap`, `agent_turns_note_post`,
@@ -176,6 +176,33 @@ v0.6.0 adds the first dendritic harness slice, `fleet_tree` (64th tool, read-onl
 | tool | what |
 | --- | --- |
 | `fleet_tree` | one tree assembled server-side: branches = compiled inventory hosts (+ tailnet online), twigs = pane roster lanes + live tmux windows (+ backoff at depth 3), leaves = newest unresolved agent turn per subject from the xs ledger and the sentinel self/peer state. Bounds: `depth` 1-3 (default 2), `limit` 1-100 (default 30, also the work rows per host cap), `stale_days` 1-90, optional `hosts`. `truncated=true` when a bound cuts rows; `sources` names any unreachable input; every string is redacted and nothing is written. Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). |
+
+## v0.7.0 — dendritic harness slice 2: leases (65 tools)
+
+`fleet_lease` (65th tool) manages time-bounded leases across the harness:
+
+| argument | meaning |
+| --- | --- |
+| `action` | `list` (default, read-only) \| `acquire` \| `renew` \| `release` |
+| `resource` | typed keys only: `host:<name>`, `pane:<name>`, `path:<repo-rel>`, `job:<id>`; host and pane names are checked against `inventory.toml` |
+| `holder` | who holds the lease (required for mutations) |
+| `ttl_minutes` | 1-240, default 30 |
+| `reason` | why; required with `force=true` to override another holder |
+| `force` | override another holder's lease (audit-logged) |
+| `dry_run` | mutations default `true` and need `FLEET_AGENT_CONTROL_ENABLED=true` to execute |
+
+One active lease per resource, stored in `~/.local/state/fleet-mcp/leases.json`
+(`FLEET_LEASE_STATE` overrides the path) with `flock` around read-modify-write
+and atomic temp/fsync/rename. Expired TTLs are pruned and audited on every read
+and write. The same holder's acquire/renew is idempotent (keeps `acquired_at`,
+refreshes `renewed_at`/`expires_at`); overriding or releasing another holder
+needs `force=true` plus a non-empty `reason`, and the override is written to the
+audit log.
+
+Integration: `fleet_tree` surfaces active leases as leaves under the matching
+host, the lane's host, or the control host (`path:`/`job:`); `fleet_agent_dispatch`
+guards `pane:<lane>` and `path:<claim>`; `fleet_wake` and `fleet_shutdown` guard
+`host:<host>`. Same holder or `force=true` passes (a forced bypass is audited).
 
 ## v0.6.1 — director polish and intent parity (64 tools)
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -51,6 +52,8 @@ func serverWith(t *testing.T, atlas, appflow, appflowAPI, jobs, turns string) *S
 		Token: "s3cret-token", AllowTailnet: true, RepoDir: t.TempDir(), HostName: "delphi",
 		MailAtlasURL: atlas, AppflowURL: appflow, AppflowAPIURL: appflowAPI, JobsURL: jobs, AgentTurnsURL: turns,
 		AppflowBearer: "board-bearer", AgentTurnsToken: "turns-token",
+		AgentAuditLog: filepath.Join(t.TempDir(), "agent-audit.jsonl"),
+		LeaseState:    filepath.Join(t.TempDir(), "leases.json"),
 	}}
 }
 
@@ -100,8 +103,11 @@ func TestExtraToolsRegistered(t *testing.T) {
 			t.Errorf("tools/list missing %s", w)
 		}
 	}
-	if len(names) != 64 {
-		t.Errorf("tools/list has %d tools, want 64", len(names))
+	if len(names) != 65 {
+		t.Errorf("tools/list has %d tools, want 65", len(names))
+	}
+	if !names["fleet_lease"] {
+		t.Errorf("tools/list missing fleet_lease")
 	}
 }
 

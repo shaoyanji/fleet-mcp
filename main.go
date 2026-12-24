@@ -65,6 +65,8 @@ type Config struct {
 	AgentAuditLog       string
 	PaneBackoffState    string
 	IssueLedger         string
+	// Dendritic harness slice 2 (v0.7.0): lease state file.
+	LeaseState string
 }
 
 func envOr(k, def string) string {
@@ -109,6 +111,7 @@ func loadConfig() *Config {
 		AgentAuditLog:       envOr("FLEET_AGENT_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/agent-audit.jsonl")),
 		PaneBackoffState:    envOr("PANE_BACKOFF_STATE", expandHome("~/.local/state/agent-panes/backoff.json")),
 		IssueLedger:         envOr("FLEET_ISSUE_LEDGER", expandHome("~/.local/state/nixconfig/issue-ledger.jsonl")),
+		LeaseState:          envOr("FLEET_LEASE_STATE", expandHome("~/.local/state/fleet-mcp/leases.json")),
 	}
 }
 
@@ -372,7 +375,7 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 				"fleet_shutdown (power tools default dry_run=true). Agent fleet director (v0.5.0): fleet_panes, " +
 				"fleet_pane_tail, agent_turns_queue (check_claims), agent_turns_reap, agent_turns_note_post, " +
 				"fleet_agent_dispatch, agent_hermes (mutating director tools default dry_run=true; execution needs " +
-				"FLEET_AGENT_CONTROL_ENABLED=true). Dendritic harness (v0.6.1): fleet_tree returns one read-only tree of hosts, lanes, running work and sentinel state (bounded by depth/limit, secrets redacted); fleet_panes hydrates xs claims directly from agent-turns and shares one dispatch-eligibility rule with fleet_agent_dispatch. Call tools/list for the full set. Auth: bearer token, " +
+				"FLEET_AGENT_CONTROL_ENABLED=true). Dendritic harness (v0.7.0): fleet_tree returns one read-only tree of hosts, lanes, running work, leases and sentinel state (bounded by depth/limit, secrets redacted); fleet_lease manages time-bounded leases on host:/pane:/path:/job: resources (mutations default dry_run=true, gated by FLEET_AGENT_CONTROL_ENABLED; leases ride fleet_tree and guard dispatch, wake and shutdown); fleet_panes hydrates xs claims directly from agent-turns and shares one dispatch-eligibility rule with fleet_agent_dispatch. Call tools/list for the full set. Auth: bearer token, " +
 				"or the tailnet. Read the tool description before a mutating call; secret values are never echoed back.",
 		}, nil
 	case "tools/list":

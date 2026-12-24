@@ -1,6 +1,6 @@
 ---
 name: fleet-mcp
-description: Use when you need live fleet facts, nixconfig tree reads, agent-pane dispatch, Agent Turns or the fleet ledger through the fleet-mcp MCP server on delphi (64 tools); covers auth, dry-run safety and the tool map.
+description: Use when you need live fleet facts, nixconfig tree reads, agent-pane dispatch, Agent Turns or the fleet ledger through the fleet-mcp MCP server on delphi (65 tools); covers auth, dry-run safety and the tool map.
 ---
 
 # fleet-mcp
@@ -67,7 +67,7 @@ description: Use when you need live fleet facts, nixconfig tree reads, agent-pan
 5. Quote store/tool facts, not memory. If a tool refuses or is unavailable,
    report that state.
 
-## Tool map (64)
+## Tool map (65)
 
 ### Fleet and tailnet (4)
 
@@ -103,13 +103,23 @@ Mutating: `appflow_update`, `appflow_upsert`, `appflow_link`, `appflow_unlink`.
 `agent_turns_health`, `agent_turns_post` *(mutating)*, `fleet_sentinel`,
 `fleet_services`, `fleet_wake` *(mutating)*, `fleet_shutdown` *(mutating)*.
 
-### Dendritic harness (1)
+### Dendritic harness (2)
 
 `fleet_tree`: the whole harness as one read-only tree (branches = inventory
 hosts, twigs = lanes from the pane roster + live tmux, leaves = newest
-unresolved turn per subject + sentinel state). Bounds: depth 1-3 (default 2),
-limit 1-100 (default 30), stale_days 1-90; `truncated` says a bound cut rows;
-`hosts` filters. Secrets are redacted; nothing is written.
+unresolved turn per subject, active leases + sentinel state). Bounds: depth
+1-3 (default 2), limit 1-100 (default 30), stale_days 1-90; `truncated` says
+a bound cut rows; `hosts` filters. Secrets are redacted; nothing is written.
+
+`fleet_lease` *(mutating; default dry_run)*: time-bounded leases on typed
+resources only (`host:<name>`, `pane:<name>`, `path:<repo-rel>`, `job:<id>`).
+Actions `list` (read-only) \| `acquire` \| `renew` \| `release`; `ttl_minutes`
+default 30, max 240. Same holder acquire/renew is idempotent; another holder
+needs `force=true` + `reason` (audited). Store:
+`~/.local/state/fleet-mcp/leases.json`; expired TTLs prune on read/write.
+Leases ride `fleet_tree` as leaves and guard `fleet_agent_dispatch`
+(`pane:<lane>` + `path:<claim>`), `fleet_wake` and `fleet_shutdown`
+(`host:<host>`); same holder or `force=true` passes.
 
 ### Agent fleet director (7)
 

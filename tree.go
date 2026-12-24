@@ -145,6 +145,41 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 			}
 		}
 	}
+	// Active leases: leaves under the matching host, the lane's host, or the
+	// control host (path:/job: and unmatched resources).
+	leaseSource := "ok"
+	leaseRecs, _, leaseErr := s.listAllLeases()
+	if leaseErr != nil {
+		leaseSource = truncateStr(leaseErr.Error(), 160)
+		leaseRecs = nil
+	}
+	leasesByHost := map[string][]map[string]any{}
+	leaseCountByHost := map[string]int{}
+	leaseTotal := 0
+	for _, rec := range leaseRecs {
+		hn := defaultHost
+		kind, val, _ := strings.Cut(rec.Resource, ":")
+		switch kind {
+		case "host":
+			for name := range hosts {
+				if strings.EqualFold(name, val) {
+					hn = name
+					break
+				}
+			}
+		case "pane":
+			if lh, ok := laneHost[strings.ToLower(val)]; ok && lh != "" {
+				hn = lh
+			}
+		}
+		if _, ok := hosts[hn]; !ok {
+			hn = defaultHost
+		}
+		leasesByHost[hn] = append(leasesByHost[hn], leaseView(rec, now))
+		leaseCountByHost[hn]++
+		leaseTotal++
+	}
+
 	events, _, turnsErr := s.fetchTurnEvents(200, "", "")
 	if turnsErr != nil {
 		turnsSource = truncateStr(turnsErr.Error(), 160)
@@ -309,14 +344,19 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 			workRows = []map[string]any{}
 		}
 		workReturned += len(workRows)
+		leaseRows := leasesByHost[name]
+		if leaseRows == nil {
+			leaseRows = []map[string]any{}
+		}
 
 		switch depth {
 		case 1:
-			branch["counts"] = map[string]any{"lanes": numberOfLanes(decls, name, defaultHost), "work": len(workRows)}
+			branch["counts"] = map[string]any{"lanes": numberOfLanes(decls, name, defaultHost), "work": len(workRows), "leases": leaseCountByHost[name]}
 		default:
 			branch["lanes"] = lanes
 			branch["work"] = workRows
-			branch["counts"] = map[string]any{"lanes": len(lanes), "work": len(workRows)}
+			branch["leases"] = leaseRows
+			branch["counts"] = map[string]any{"lanes": len(lanes), "work": len(workRows), "leases": len(leaseRows)}
 		}
 		branches = append(branches, branch)
 	}
@@ -324,6 +364,7 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 	sources := map[string]any{
 		"inventory": "ok", "tailnet": tailnetSource,
 		"turns": turnsSource, "sentinel": sentinelSources,
+		"leases": leaseSource,
 	}
 	panesSource := map[string]any{}
 	if declsErr != nil {
@@ -352,7 +393,7 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 		"counts": map[string]any{
 			"hosts_in_inventory": len(hosts), "hosts_matched": hostsMatched,
 			"branches": len(branches), "lanes": lanesTotal, "work": workReturned,
-			"subjects": subjectCount, "stale_unresolved": staleUnresolved,
+			"leases": leaseTotal, "subjects": subjectCount, "stale_unresolved": staleUnresolved,
 		},
 		"sources":  sources,
 		"branches": branches,
@@ -372,8 +413,9 @@ func v6Tools(s *Server) []tool {
 				"peers (host and peer state as leaves). Bounded: depth 1-3 (default 2 = host -> lanes and work; 3 adds " +
 				"lane backoff, sentinel reasons and turn action/claims), limit 1-100 (default 30 hosts, also the work rows " +
 				"per host cap), stale_days 1-90 (default 7); truncated=true when a bound cut rows. Invalid sources " +
-				"(turns, sentinel, tmux, tailscale) degrade per source and are named in sources. Every string is redacted: " +
-				"secrets are never echoed, and this tool writes nothing. Optional hosts filter (comma string or array).",
+				"(turns, sentinel, tmux, tailscale, leases) degrade per source and are named in sources. Active leases " +
+				"(fleet_lease) ride each branch as leaves under the matching host, the lane's host or the control host. " +
+				"Every string is redacted: secrets are never echoed, and this tool writes nothing. Optional hosts filter (comma string or array).",
 			Schema: obj(map[string]any{
 				"hosts":      pStr("Only these hosts: comma-separated string or array (optional)."),
 				"depth":      pInt("Tree depth 1-3 (default 2): 1 hosts only, 2 + lanes/work, 3 + leaf detail."),

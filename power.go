@@ -162,11 +162,32 @@ func (s *Server) wakeableHosts() []string {
 
 // ---- fleet_wake -----------------------------------------------------------
 
+// powerLeaseGuard checks host:<host> against active leases. The power tools
+// act as holder "fleet-mcp@<host>"; another holder's lease refuses unless
+// force=true, and a forced bypass is audited by the caller.
+func (s *Server) powerLeaseGuard(host string, force bool) (conflict map[string]any, reason string, err error) {
+	actor := "fleet-mcp@" + s.cfg.HostName
+	conflicts, _, _, lerr := s.leaseConflicts([]string{"host:" + host}, actor)
+	if lerr != nil {
+		return nil, "lease_unavailable: " + redactSecrets(truncateStr(lerr.Error(), 180)), lerr
+	}
+	if len(conflicts) == 0 {
+		return nil, "", nil
+	}
+	conflict = conflicts[0]
+	reason = fmt.Sprintf("lease_conflict: host:%s is leased by %s until %s; pass force=true to override (audited)", host, str(conflict, "holder"), str(conflict, "expires_at"))
+	if force {
+		reason = ""
+	}
+	return conflict, reason, nil
+}
+
 func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 	var a struct {
 		Host        string `json:"host"`
 		DryRun      *bool  `json:"dry_run"`
 		WaitSeconds int    `json:"wait_seconds"`
+		Force       bool   `json:"force"`
 	}
 	if err := decodeArgs(args, &a); err != nil {
 		return nil, fmt.Errorf("fleet_wake: %w", err)
@@ -224,6 +245,29 @@ func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 		res["reason"] = "host is already online on the tailnet"
 		return res, nil
 	}
+	leaseConflict, leaseReason, leaseErr := s.powerLeaseGuard(host, a.Force)
+	if leaseErr != nil {
+		res["would_refuse"] = true
+		res["reason"] = leaseReason
+		res["lease_unavailable"] = true
+		if dryRun {
+			res["ok"] = true
+			return res, nil
+		}
+		return nil, fmt.Errorf("fleet_wake: %s: %s", host, leaseReason)
+	}
+	if leaseConflict != nil {
+		res["lease_conflict"] = leaseConflict
+		if !a.Force {
+			res["would_refuse"] = true
+			res["reason"] = leaseReason
+			if dryRun {
+				res["ok"] = true
+				return res, nil
+			}
+			return nil, fmt.Errorf("fleet_wake: %s", leaseReason)
+		}
+	}
 	res["command"] = "wake " + host
 	if dryRun {
 		res["ok"] = true
@@ -258,6 +302,13 @@ func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 			}
 			time.Sleep(5 * time.Second)
 		}
+	}
+	if leaseConflict != nil && a.Force {
+		res["lease_override_audited"] = s.leaseAudit(map[string]any{
+			"action": "lease_override_guard", "tool": "fleet_wake",
+			"actor": "fleet-mcp@" + s.cfg.HostName, "host": host,
+			"lease_conflict": leaseConflict, "force": true,
+		})
 	}
 	s.audit("wake", host, res)
 	return res, nil
@@ -366,6 +417,30 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 		}
 		return nil, fmt.Errorf("fleet_shutdown: %s: %s — refusing to power off a host whose active work cannot be checked", host, guardsErr)
 	}
+	// v0.7.0 pre-flight: active lease on host:<host> (same holder or force passes).
+	leaseConflict, leaseReason, leaseErr := s.powerLeaseGuard(host, a.Force)
+	if leaseErr != nil {
+		res["would_refuse"] = true
+		res["reason"] = leaseReason
+		res["lease_unavailable"] = true
+		if dryRun {
+			res["ok"] = true
+			return res, nil
+		}
+		return nil, fmt.Errorf("fleet_shutdown: %s: %s", host, leaseReason)
+	}
+	if leaseConflict != nil {
+		res["lease_conflict"] = leaseConflict
+		if !a.Force {
+			res["would_refuse"] = true
+			res["reason"] = leaseReason
+			if dryRun {
+				res["ok"] = true
+				return res, nil
+			}
+			return nil, fmt.Errorf("fleet_shutdown: %s", leaseReason)
+		}
+	}
 	if len(guards) > 0 && !a.Force {
 		res["would_refuse"] = true
 		res["reason"] = "active_guards: " + strings.Join(guards, ", ")
@@ -400,6 +475,13 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 			break
 		}
 		time.Sleep(5 * time.Second)
+	}
+	if leaseConflict != nil && a.Force {
+		res["lease_override_audited"] = s.leaseAudit(map[string]any{
+			"action": "lease_override_guard", "tool": "fleet_shutdown",
+			"actor": "fleet-mcp@" + s.cfg.HostName, "host": host,
+			"lease_conflict": leaseConflict, "force": true,
+		})
 	}
 	s.audit("shutdown", host, res)
 	return res, nil
