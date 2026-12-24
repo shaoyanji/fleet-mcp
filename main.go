@@ -16,6 +16,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,19 @@ type Config struct {
 	AgentTurnsURL   string
 	AppflowBearer   string
 	AgentTurnsToken string
+	// Sentinel + gatus: frieren's sentinel over the tailnet (delphi resolves
+	// `frieren` to the LAN address it cannot reach, so the tailnet IP is the
+	// default) and delphi's own loopback mount.
+	SentinelURL      string
+	SentinelLocalURL string
+	GatusURL         string
+	// Power: the relay on frieren, gated behind FLEET_POWER_ENABLED.
+	PowerEnabled    bool
+	RelayTarget     string
+	RelayKey        string
+	RelayKnownHosts string
+	PowerAuditLog   string
+	PowerAuditTurns bool
 }
 
 func envOr(k, def string) string {
@@ -64,14 +78,34 @@ func loadConfig() *Config {
 		// Loopback upstream defaults (delphi): mail-atlas nginx vhost, appflow
 		// board (bearer-gated writes), the archive API behind it, job-db-scraper,
 		// and the xs agent-turns shim.
-		MailAtlasURL:    envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
-		AppflowURL:      envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
-		AppflowAPIURL:   envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
-		JobsURL:         envOr("FLEET_JOBS_URL", "http://127.0.0.1:8101"),
-		AgentTurnsURL:   envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
-		AppflowBearer:   strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
-		AgentTurnsToken: strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
+		MailAtlasURL:     envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
+		AppflowURL:       envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
+		AppflowAPIURL:    envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
+		JobsURL:          envOr("FLEET_JOBS_URL", "http://127.0.0.1:8101"),
+		AgentTurnsURL:    envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
+		AppflowBearer:    strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
+		AgentTurnsToken:  strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
+		SentinelURL:      envOr("FLEET_SENTINEL_URL", "https://100.97.61.65/sentinel/status.json"),
+		SentinelLocalURL: envOr("FLEET_SENTINEL_LOCAL_URL", "http://127.0.0.1/sentinel/status.json"),
+		GatusURL:         envOr("FLEET_GATUS_URL", "http://127.0.0.1:8181"),
+		PowerEnabled:     envOr("FLEET_POWER_ENABLED", "") == "true",
+		RelayTarget:      envOr("FLEET_POWER_RELAY", "devji@100.97.61.65"),
+		RelayKey:         envOr("FLEET_POWER_RELAY_KEY", "/home/devji/.config/fleet-mcp/power_key"),
+		RelayKnownHosts:  envOr("FLEET_POWER_RELAY_KNOWN_HOSTS", "/home/devji/.config/fleet-mcp/power_known_hosts"),
+		PowerAuditLog:    envOr("FLEET_POWER_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/power-audit.jsonl")),
+		PowerAuditTurns:  envOr("FLEET_POWER_AUDIT_TURNS", "") == "true",
 	}
+}
+
+// expandHome resolves a leading ~/ against the process HOME (systemd user
+// units do not expand it in Environment= lines).
+func expandHome(p string) string {
+	if strings.HasPrefix(p, "~/") {
+		if h, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(h, p[2:])
+		}
+	}
+	return p
 }
 
 // Server holds the config and the small caches the tools read through.
@@ -79,6 +113,13 @@ type Server struct {
 	cfg  *Config
 	once sync.Once
 	up   *upstreamSet
+	// relay and probe are the two seams the power tools use to reach the LAN
+	// side; nil means the real ssh relay / tailscale probe (tests inject).
+	relay relayFunc
+	probe func(host string) (bool, string)
+	// invFixture is a test seam: when set, inventory() answers from it instead
+	// of shelling out to yq (the CI runner has no yq).
+	invFixture map[string]any
 }
 
 var tailnetRange = func() *net.IPNet {

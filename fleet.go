@@ -60,6 +60,10 @@ var inv = &invCache{}
 // The inventory is the fleet's compiled truth: roles, status, kind, arch,
 // network — fleet_hosts and fleet_host read it, never a host evaluation.
 func (s *Server) inventory() (map[string]any, map[string]any, error) {
+	if s.invFixture != nil {
+		hosts, _ := s.invFixture["hosts"].(map[string]any)
+		return s.invFixture, hosts, nil
+	}
 	path := filepath.Join(s.cfg.RepoDir, "inventory.toml")
 	info, err := exec.LookPath("yq")
 	if err != nil {

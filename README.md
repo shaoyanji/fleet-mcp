@@ -125,3 +125,28 @@ server-side and are redacted from every error text.
 
 The shim exposes no streaming route to adapt: the log is a snapshot read, so
 every call is bounded and terminates.
+
+
+## v0.4.0 — observability, introspection, gates, power (56 tools)
+
+Nine tools on top of v0.3.0's 47. Read-only unless marked mutating; both power
+tools default to `dry_run: true`.
+
+| tool | what | mutating |
+| --- | --- | --- |
+| `fleet_sentinel` | frieren sentinel (tailnet) + delphi sentinel (loopback) + delphi Gatus; `failed_units` keeps `null` (unobservable) vs `[]` (observed none); peer age vs budget (frieren's `peerMaxAgeHoursByHost`, default 1.0 h) | no |
+| `fleet_services` | `software.services` + `network.links` from inventory, optional Gatus health join | no |
+| `nixconfig_tasks` | Taskfile.yml + taskfiles/*.yml via yq: desc, summary, deps, var names, shard, and `kind` from flake/check-inventory.nix; never executes | no |
+| `nixconfig_read` | list/search/read/log confined to the repo; 16 KiB cap; **secrets denylist** by path and by sops metadata; traversal and symlink escapes refused | no |
+| `nixconfig_flake` | flake.lock parsed in-process: nodes, rev, age_days, follows, held pins (`nixpkgs-netbook`, `nixpkgs-nvidia`) | no |
+| `nixconfig_kg` | kg-query.sh stats/host/module/blast/node under a single-flight lock, results capped with truncated flag | no |
+| `nixconfig_check` | ONE allowlisted read-only gate (or `host` with MODE=eval) under oom-guard.sh and `NIX_CONFIG=max-jobs = 0`, single-flight, 8 KiB output tail; `checks:flake`, `checks:boot`, `checks:build:route`, `checks:nix:fix`, `checks:quick` refused by name | no |
+| `fleet_wake` | WoL via the frieren forced-command relay; needs compiled MAC and policy != deny; already-online short-circuits | **yes** (`dry_run` default true) |
+| `fleet_shutdown` | graceful power-off via the relay with policy deny (delphi, frieren, preserved), guards (eisen: steam/gamescope/sunshine/strata/ssh/load; burgernas: restic units), `confirm=<host>`, audit line | **yes** (`dry_run` default true) |
+
+Power execution is gated by `FLEET_POWER_ENABLED=true`; unset means `dry_run:
+false` refuses cleanly while `dry_run: true` still validates. The relay is
+`modules/services/fleet-power-relay.nix` on frieren: one restricted authorized
+key (`command=".../fleet-power-helper",restrict`) that can only run
+`wake|probe|guards|shutdown <host>` against the compiled inventory table.
+
