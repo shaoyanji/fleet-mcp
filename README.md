@@ -177,6 +177,16 @@ v0.6.0 adds the first dendritic harness slice, `fleet_tree` (64th tool, read-onl
 | --- | --- |
 | `fleet_tree` | one tree assembled server-side: branches = compiled inventory hosts (+ tailnet online), twigs = pane roster lanes + live tmux windows (+ backoff at depth 3), leaves = newest unresolved agent turn per subject from the xs ledger and the sentinel self/peer state. Bounds: `depth` 1-3 (default 2), `limit` 1-100 (default 30, also the work rows per host cap), `stale_days` 1-90, optional `hosts`. `truncated=true` when a bound cuts rows; `sources` names any unreachable input; every string is redacted and nothing is written. Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). |
 
+## v0.7.1 — devin permission selector reads as MODAL (65 tools)
+
+`paneModalRe` now matches devin's tool-permission selector: footer
+`↑↓ select · ←→ 1-4 scope · e edit · ↵ confirm · esc cancel`, `↑↓ select · ↵ confirm`,
+`↑↓ navigate ... select`, `── Private input ──`, `❭ N.` rows, and the selector
+markers `❭ Allow`, `Bypass mode` and `Exec(`. `fleet_agent_dispatch` dry-run on a
+pane parked on that selector now returns guard `pane-modal` and
+`would_refuse: true` instead of typing Enter into Allow. Kept in step with
+`scripts/task/fleetpane.sh` and `scripts/task/pane-watch.sh`.
+
 ## v0.7.0 — dendritic harness slice 2: leases (65 tools)
 
 `fleet_lease` (65th tool) manages time-bounded leases across the harness:

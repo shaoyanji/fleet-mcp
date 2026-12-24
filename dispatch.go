@@ -14,7 +14,7 @@ import (
 // ---- fleet_agent_dispatch --------------------------------------------------
 
 var (
-	paneModalRe = regexp.MustCompile(`(?im)(\(|\[)[yY]/[nN](\)|\])|\(yes/no\)|do you want to (proceed|continue|allow|overwrite|delete|run)|are you sure|press (enter|any key) to (continue|exit|confirm)|(proceed|continue|overwrite|confirm)\?[ \t]*$|^[ \t]*[❯›»]?[ \t]*[0-9]+[.)][ \t]+(yes|no)|waiting for (approval|confirmation|input)|allow .* to (access|run|write)|(approve|grant).*(permission|access)\?|permission required|trust the files in this (folder|workspace)`)
+	paneModalRe = regexp.MustCompile(`(?im)(\(|\[)[yY]/[nN](\)|\])|\(yes/no\)|do you want to (proceed|continue|allow|overwrite|delete|run)|are you sure|press (enter|any key) to (continue|exit|confirm)|(proceed|continue|overwrite|confirm)\?[ \t]*$|^[ \t]*[❯›»]?[ \t]*[0-9]+[.)][ \t]+(yes|no)|waiting for (approval|confirmation|input)|allow .* to (access|run|write)|(approve|grant).*(permission|access)\?|permission required|trust the files in this (folder|workspace)|↑↓ select · ↵ confirm|↑↓ select · ←→ 1-4 scope|↑↓ navigate.*select|↑↓ navigate[ \t]+enter select|↑↓ navigate[ \t]*•[ \t]*Enter[ \t]+select|── Private input ──|^[ \t]*❭[ \t]+[0-9]+[.)][ \t]|❭[ \t]+Allow|Bypass mode|Exec\(`)
 	paneBusyRe  = regexp.MustCompile(`(?i)esc to interrupt|ctrl\+c to (cancel|interrupt)|press esc to stop|Working ·|Working…|Working\.\.\.|Thinking ·|Running tools ·|Typing ·|editing files`)
 )
 

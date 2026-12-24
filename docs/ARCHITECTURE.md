@@ -69,6 +69,17 @@ reason, force, dry_run)` is the harness-wide time-bounded claim:
   `fleet_wake` and `fleet_shutdown` check `host:<host>`. Same holder or
   `force=true` passes; a forced bypass is audited.
 
+## Modal vocabulary (v0.7.1)
+
+The pane modal regex (`paneModalRe` in `dispatch.go`) matches the same shapes
+as `scripts/task/fleetpane.sh` `MODAL_RE` and `scripts/task/pane-watch.sh`
+`modal_re`: y/N prompts, confirmation questions, numbered selection prompts
+(`❭ N.`), `↑↓ select · ↵ confirm`, devin's `↑↓ select · ←→ 1-4 scope · e edit ·
+↵ confirm · esc cancel` footer, `↑↓ navigate ... select`, `── Private input ──`,
+and devin's selector markers `❭ Allow`, `Bypass mode` and `Exec(`. A pane
+parked on devin's permission selector reads MODAL (not IDLE), so dispatch
+dry-run returns `pane-modal` / `would_refuse: true` and never sends Enter.
+
 ## Later slices (named, not built yet)
 
 - **`fleet_dispatch`** — hand one subject to a lane on a named machine. The

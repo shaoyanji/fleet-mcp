@@ -46,6 +46,10 @@ description: Use when you need live fleet facts, nixconfig tree reads, agent-pan
   to run an arbitrary command.
 - Never wake or shut down a live host, and never nudge a live agent pane, just
   to test. Use `dry_run: true` for smoke checks.
+- MODAL detection (v0.7.1) covers devin's permission selector (`❭ Allow`,
+  `Bypass mode`, `Exec(`, `↑↓ select · ←→ 1-4 scope`): dispatch dry-run on such a
+  pane returns `pane-modal` and `would_refuse: true`. Do not force or type into
+  it; a human must choose.
 - Power policy denies delphi, frieren and preserved hosts. Shutdown needs
   `confirm=<host>` plus passing guards; check the dry-run result first.
 - Secrets: never put a secret value in a tool argument, turn, note, commit or
