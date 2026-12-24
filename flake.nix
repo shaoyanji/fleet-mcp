@@ -77,7 +77,7 @@
             nativeBuildInputs = [ pkgs.go ];
           } ''
             cp -r ${src} source && chmod -R u+w source && cd source
-            export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache" GOPATH="$TMPDIR/gopath"
+            export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache-docs" GOPATH="$TMPDIR/gopath" CGO_ENABLED=0
             go test -run TestToolsDocsFresh ./...
             touch $out
           '';
