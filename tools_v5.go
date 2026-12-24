@@ -12,7 +12,7 @@ func v5Tools(s *Server) []tool {
 		{
 			Name: "fleet_panes",
 			Desc: "One read-only steward view of the live agent panes: runs scripts/task/fleetpane.sh --json with " +
-				"TMUX_TMPDIR set so the user systemd unit sees delphi's tmux server, redacts every emitted string, and " +
+				"TMUX_TMPDIR set so the user systemd unit sees control's tmux server, redacts every emitted string, and " +
 				"enriches each declared [panes.windows] roster row with its backoff status {level, wait_s, remaining_s, " +
 				"due} from PANE_BACKOFF_STATE plus eligible_for_dispatch (state IDLE/NEW, backoff due, not ABSENT). " +
 				"Returns hosts, panes, roster, git, xs, notes, counts, health. Inputs: hosts (comma string or array), " +
@@ -27,8 +27,8 @@ func v5Tools(s *Server) []tool {
 		},
 		{
 			Name: "fleet_pane_tail",
-			Desc: "Tail one agent pane by name (declared lane from inventory [panes.windows], e.g. freebuff, " +
-				"devin-local, agy, lumi-devin, vera-free-pi) or by session:window validated against the live tmux " +
+			Desc: "Tail one agent pane by name (declared lane from inventory [panes.windows], e.g. pane-a, " +
+				"pane-b, pane-c, pane-d, pane-e) or by session:window validated against the live tmux " +
 				"windows (TMUX_TMPDIR). Captures the last `lines` 1-200 (default 50), redacts credentials and secret " +
 				"shapes, and caps the text at 16 KiB with truncated=true/false. Unknown panes answer INVALID_REQUEST " +
 				"with the valid pane names. Read-only.",
@@ -118,7 +118,7 @@ func v5Tools(s *Server) []tool {
 				"then nudges with C-u -> named buffer load -> paste -> Enter (never Escape), escalates pane backoff, and " +
 				"appends a JSONL audit record. Mutating: pass dry_run=false to dispatch.",
 			Schema: obj(map[string]any{
-				"pane":                pStr("Declared lane name, e.g. agy, devin-local, freebuff, lumi-devin, vera-free-pi."),
+				"pane":                pStr("Declared lane name, e.g. pane-c, pane-b, pane-a, pane-d, pane-e."),
 				"subject":             pStr("<repo>:<task-id> (max 200)."),
 				"action":              pStr("Concise one-line order/gate for the nudge + xs action (max 500, no control chars)."),
 				"rationale":           pStr("Optional detailed brief written into the xs turn (max 1000)."),

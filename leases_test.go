@@ -35,7 +35,7 @@ func leaseArgs(extra map[string]any) map[string]any {
 func TestFleetLeaseValidationAndDryRunDefault(t *testing.T) {
 	s, _ := leaseServer(t)
 	// typed resource keys only
-	for _, res := range []string{"", "freebuff", "host:no-such-host", "pane:no-such-pane",
+	for _, res := range []string{"", "pane-a", "host:no-such-host", "pane:no-such-pane",
 		"path:/etc/passwd", "path:../secrets.yaml", "path:docs/../../x", "job:bad id", "cluster:x"} {
 		_, isErr, _ := callTool(t, s, "fleet_lease", map[string]any{
 			"action": "acquire", "resource": res, "holder": "tester", "dry_run": false,
@@ -45,7 +45,7 @@ func TestFleetLeaseValidationAndDryRunDefault(t *testing.T) {
 		}
 	}
 	// valid forms are accepted; host/pane are canonicalized
-	for _, res := range []string{"host:DELPHI", "pane:FreeBuff", "path:./docs/", "job:job-1"} {
+	for _, res := range []string{"host:CONTROL", "pane:PANE-A", "path:./docs/", "job:job-1"} {
 		out, isErr, msg := callTool(t, s, "fleet_lease", map[string]any{
 			"action": "list", "resource": res,
 		})
@@ -59,7 +59,7 @@ func TestFleetLeaseValidationAndDryRunDefault(t *testing.T) {
 	// mutation defaults to dry_run=true and must not create the store
 	store := s.leasePath()
 	out, isErr, msg := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "tester",
+		"action": "acquire", "resource": "host:control", "holder": "tester",
 	})
 	if isErr {
 		t.Fatalf("dry-run acquire: %s", msg)
@@ -73,25 +73,25 @@ func TestFleetLeaseValidationAndDryRunDefault(t *testing.T) {
 	// execution gate: control disabled refuses real execution, dry-run still works
 	s.cfg.AgentControlEnabled = false
 	if _, isErr, _ := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "tester",
+		"action": "acquire", "resource": "host:control", "holder": "tester",
 	})); !isErr {
 		t.Errorf("execution must be refused while FLEET_AGENT_CONTROL_ENABLED is false")
 	}
 	if out, isErr, _ := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "tester",
+		"action": "acquire", "resource": "host:control", "holder": "tester",
 	}); isErr || out["control_enabled"] != false {
 		t.Errorf("dry-run must still validate with control disabled: %v", out)
 	}
 	// ttl bounds
 	s.cfg.AgentControlEnabled = true
 	big, isErr, _ := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "tester", "ttl_minutes": 999,
+		"action": "acquire", "resource": "host:control", "holder": "tester", "ttl_minutes": 999,
 	})
 	if isErr || big["ttl_minutes"].(float64) != 240 || big["ttl_clamped"] != true {
 		t.Errorf("ttl must clamp to 240: %v", big)
 	}
 	if _, isErr, _ := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "tester", "ttl_minutes": -1,
+		"action": "acquire", "resource": "host:control", "holder": "tester", "ttl_minutes": -1,
 	}); !isErr {
 		t.Errorf("negative ttl must be rejected")
 	}
@@ -102,7 +102,7 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 	now := s.now()
 	// acquire
 	out, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "director", "reason": "deploy",
+		"action": "acquire", "resource": "host:control", "holder": "director", "reason": "deploy",
 	}))
 	if isErr {
 		t.Fatalf("acquire: %s", msg)
@@ -120,7 +120,7 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 	// same holder acquire is idempotent: acquired_at kept, renewed_at/expires refreshed
 	s.nowFn = func() time.Time { return now.Add(10 * time.Minute) }
 	out2, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "director", "ttl_minutes": 60,
+		"action": "acquire", "resource": "host:control", "holder": "director", "ttl_minutes": 60,
 	}))
 	if isErr {
 		t.Fatalf("idempotent acquire: %s", msg)
@@ -132,7 +132,7 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 	// renew same holder
 	s.nowFn = func() time.Time { return now.Add(20 * time.Minute) }
 	out3, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "renew", "resource": "host:delphi", "holder": "director", "ttl_minutes": 45,
+		"action": "renew", "resource": "host:control", "holder": "director", "ttl_minutes": 45,
 	}))
 	if isErr || out3["lease"].(map[string]any)["ttl_minutes"].(float64) != 45 {
 		t.Fatalf("renew: %s %v", msg, out3)
@@ -140,7 +140,7 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 	// another holder: dry-run shows conflict; execute refused; force without reason refused
 	s.nowFn = func() time.Time { return now.Add(25 * time.Minute) }
 	conf, isErr, msg := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "other",
+		"action": "acquire", "resource": "host:control", "holder": "other",
 	})
 	if isErr {
 		t.Fatalf("dry conflict: %s", msg)
@@ -152,19 +152,19 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 		t.Errorf("conflict holder: %v", conf["conflict"])
 	}
 	if _, isErr, _ := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "other",
+		"action": "acquire", "resource": "host:control", "holder": "other",
 	})); !isErr {
 		t.Errorf("executing over another holder without force must fail")
 	}
 	noReason, isErr, _ := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "other", "force": true,
+		"action": "acquire", "resource": "host:control", "holder": "other", "force": true,
 	})
 	if isErr || noReason["would_refuse"] != true || !containsStr(noReason["guards"], "reason-required") {
 		t.Errorf("force without reason: %v", noReason)
 	}
 	// force + reason overrides and is audited
 	forced, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:delphi", "holder": "other", "force": true, "reason": "director stalled",
+		"action": "acquire", "resource": "host:control", "holder": "other", "force": true, "reason": "director stalled",
 	}))
 	if isErr {
 		t.Fatalf("force override: %s", msg)
@@ -178,26 +178,26 @@ func TestFleetLeaseLifecycleIdempotencyForceAndAudit(t *testing.T) {
 	}
 	// release by another holder needs force+reason too
 	if _, isErr, _ := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "release", "resource": "host:delphi", "holder": "director",
+		"action": "release", "resource": "host:control", "holder": "director",
 	})); !isErr {
 		t.Errorf("release by non-holder without force must fail")
 	}
 	rel, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "release", "resource": "host:delphi", "holder": "other",
+		"action": "release", "resource": "host:control", "holder": "other",
 	}))
 	if isErr || rel["released"] != true {
 		t.Fatalf("holder release: %s %v", msg, rel)
 	}
 	// release is idempotent when no lease exists
 	again, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "release", "resource": "host:delphi", "holder": "other",
+		"action": "release", "resource": "host:control", "holder": "other",
 	}))
 	if isErr || again["released"] != false {
 		t.Errorf("empty release: %s %v", msg, again)
 	}
 	// renew without a lease refuses
 	rn, isErr, msg := callTool(t, s, "fleet_lease", map[string]any{
-		"action": "renew", "resource": "host:delphi", "holder": "other",
+		"action": "renew", "resource": "host:control", "holder": "other",
 	})
 	if isErr || rn["would_refuse"] != true || !containsStr(rn["guards"], "lease-not-found") {
 		t.Errorf("renew missing: %s %v", msg, rn)
@@ -311,9 +311,9 @@ func TestFleetLeaseConcurrentWrites(t *testing.T) {
 
 func TestFleetTreeSurfacesLeases(t *testing.T) {
 	s, _ := leaseServer(t)
-	s.invFixture["hosts"].(map[string]any)["frieren"] = map[string]any{"kind": "nixos", "status": "active"}
+	s.invFixture["hosts"].(map[string]any)["relay"] = map[string]any{"kind": "nixos", "status": "active"}
 	s.cfg.SentinelURL, s.cfg.SentinelLocalURL = treeSentinelFakes(t)
-	for _, res := range []string{"host:delphi", "host:frieren", "pane:freebuff", "path:docs/plan.md", "job:j-42"} {
+	for _, res := range []string{"host:control", "host:relay", "pane:pane-a", "path:docs/plan.md", "job:j-42"} {
 		if _, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
 			"action": "acquire", "resource": res, "holder": "director",
 		})); isErr {
@@ -335,13 +335,13 @@ func TestFleetTreeSurfacesLeases(t *testing.T) {
 		b := raw.(map[string]any)
 		byHost[str(b, "host")] = b
 	}
-	delphiLeases := byHost["delphi"]["leases"].([]any)
-	if len(delphiLeases) != 4 {
-		t.Errorf("delphi leases = %v, want 4 (host:delphi, pane:freebuff, path, job)", delphiLeases)
+	controlLeases := byHost["control"]["leases"].([]any)
+	if len(controlLeases) != 4 {
+		t.Errorf("control leases = %v, want 4 (host:control, pane:pane-a, path, job)", controlLeases)
 	}
-	frierenLeases := byHost["frieren"]["leases"].([]any)
-	if len(frierenLeases) != 1 || str(frierenLeases[0].(map[string]any), "resource") != "host:frieren" {
-		t.Errorf("frieren leases: %v", frierenLeases)
+	relayLeases := byHost["relay"]["leases"].([]any)
+	if len(relayLeases) != 1 || str(relayLeases[0].(map[string]any), "resource") != "host:relay" {
+		t.Errorf("relay leases: %v", relayLeases)
 	}
 	// depth 1 keeps counts only
 	out1, _, _ := callTool(t, s, "fleet_tree", map[string]any{"depth": 1})
@@ -358,7 +358,7 @@ func TestFleetDispatchLeaseGuards(t *testing.T) {
 	s, stub := leaseServer(t)
 	stub.tail["agents:3"] = "ready>"
 	// another holder leases the pane and a claim
-	for _, res := range []string{"pane:agy", "path:docs/plan.md"} {
+	for _, res := range []string{"pane:pane-c", "path:docs/plan.md"} {
 		if _, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
 			"action": "acquire", "resource": res, "holder": "human",
 		})); isErr {
@@ -383,7 +383,7 @@ func TestFleetDispatchLeaseGuards(t *testing.T) {
 		t.Errorf("force should clear lease guard: %v", forced)
 	}
 	// same holder passes without force
-	for _, res := range []string{"pane:agy", "path:docs/plan.md"} {
+	for _, res := range []string{"pane:pane-c", "path:docs/plan.md"} {
 		if _, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
 			"action": "acquire", "resource": res, "holder": "fleet-director", "force": true, "reason": "take over smoke",
 		})); isErr {
@@ -407,32 +407,32 @@ func TestFleetPowerLeaseGuards(t *testing.T) {
 		return "ok", nil
 	}
 	if _, isErr, msg := callTool(t, s, "fleet_lease", leaseArgs(map[string]any{
-		"action": "acquire", "resource": "host:eisen", "holder": "human",
+		"action": "acquire", "resource": "host:host-a", "holder": "human",
 	})); isErr {
-		t.Fatalf("acquire host:eisen: %s", msg)
+		t.Fatalf("acquire host:host-a: %s", msg)
 	}
 	// wake dry-run refuses on another holder's lease; force clears it
-	wk, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen"})
+	wk, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("wake: %s", msg)
 	}
 	if wk["would_refuse"] != true || wk["lease_conflict"] == nil || !strings.Contains(str(wk, "reason"), "lease_conflict") {
 		t.Errorf("wake lease guard: %v", wk)
 	}
-	wkf, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "force": true})
+	wkf, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "force": true})
 	if isErr || wkf["would_refuse"] != false {
 		t.Errorf("wake force: %s %v", msg, wkf)
 	}
 	// shutdown dry-run refuses on the lease too
 	s.probe = func(host string) (bool, string) { return true, "100.64.0.2" }
-	sd, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen"})
+	sd, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("shutdown: %s", msg)
 	}
 	if sd["would_refuse"] != true || sd["lease_conflict"] == nil || !strings.Contains(str(sd, "reason"), "lease_conflict") {
 		t.Errorf("shutdown lease guard: %v", sd)
 	}
-	sdf, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "force": true})
+	sdf, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "force": true})
 	if isErr || sdf["would_refuse"] != false {
 		t.Errorf("shutdown force: %s %v", msg, sdf)
 	}

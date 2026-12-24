@@ -205,6 +205,10 @@ func (s *Server) liveWindows() (map[string]string, error) {
 }
 
 // resolvePane maps a declared pane name (or session:window) to a live target.
+// Remote lanes declare their remote tmux session in inventory but are attached
+// in the control tmux session on this host (e.g. controlSession:window), so a
+// declared lane resolves against its declared target first and then against
+// the control session at the same window index.
 func (s *Server) resolvePane(pane string) (target string, decl *paneDecl, valid []string, err error) {
 	session, decls, derr := s.paneDecls()
 	if derr != nil {
@@ -219,12 +223,18 @@ func (s *Server) resolvePane(pane string) (target string, decl *paneDecl, valid 
 	}
 	for i := range decls {
 		if strings.EqualFold(decls[i].Name, pane) {
-			t := fmt.Sprintf("%s:%d", decls[i].Session, decls[i].Window)
-			if _, ok := live[t]; !ok {
-				return "", nil, valid, fmt.Errorf("pane %q is declared at %s but no live tmux window answers there (INVALID_REQUEST); live windows: %s",
-					pane, t, strings.Join(sortedKeys(live), ", "))
+			candidates := []string{fmt.Sprintf("%s:%d", decls[i].Session, decls[i].Window)}
+			controlTarget := fmt.Sprintf("%s:%d", session, decls[i].Window)
+			if session != "" && controlTarget != candidates[0] {
+				candidates = append(candidates, controlTarget)
 			}
-			return t, &decls[i], valid, nil
+			for _, t := range candidates {
+				if _, ok := live[t]; ok {
+					return t, &decls[i], valid, nil
+				}
+			}
+			return "", nil, valid, fmt.Errorf("pane %q is declared at %s but no live tmux window answers there or at the control session %s (INVALID_REQUEST); live windows: %s",
+				pane, candidates[0], controlTarget, strings.Join(sortedKeys(live), ", "))
 		}
 	}
 	if liveTargetRe.MatchString(pane) {
@@ -232,7 +242,6 @@ func (s *Server) resolvePane(pane string) (target string, decl *paneDecl, valid 
 			return pane, nil, valid, nil
 		}
 	}
-	_ = session
 	return "", nil, valid, fmt.Errorf("unknown pane %q (INVALID_REQUEST); declared panes: %s; live targets: %s",
 		pane, strings.Join(valid, ", "), strings.Join(sortedKeys(live), ", "))
 }
@@ -317,16 +326,28 @@ func laneEligible(state string, backoffDue, claimed bool) bool {
 	return false
 }
 
+// turnClaim is one live unresolved turn available for lane attribution.
+type turnClaim struct {
+	Source  string
+	Subject string
+	Claims  []string
+	TS      string
+	Outcome string
+}
+
 // fleetPaneTurns hydrates the xs view of fleet_panes directly from the
 // agent-turns client (the same GET /v1/events agent_turns_queue reads). It
 // removes the dependency on the `os xs` CLI and its XS_TURNS_URL/token env.
-func (s *Server) fleetPaneTurns(now time.Time) (state, meta string, live []map[string]any, claimByAgent, newestByAgent map[string]string) {
+// It also returns the raw live claims so callers can attribute a shared-agent
+// source to the right lane instead of blindly copying it to every row.
+func (s *Server) fleetPaneTurns(now time.Time) (state, meta string, live []map[string]any, claimByAgent, newestByAgent map[string]string, claims []turnClaim) {
 	claimByAgent = map[string]string{}
 	newestByAgent = map[string]string{}
 	live = []map[string]any{}
+	claims = []turnClaim{}
 	events, _, err := s.fetchTurnEvents(200, "", "")
 	if err != nil {
-		return "unavailable:no-answer", "", live, claimByAgent, newestByAgent
+		return "unavailable:no-answer", "", live, claimByAgent, newestByAgent, claims
 	}
 	seenSubj := map[string]bool{}
 	seenAgent := map[string]bool{}
@@ -368,6 +389,7 @@ func (s *Server) fleetPaneTurns(now time.Time) (state, meta string, live []map[s
 				claimByAgent[src] = subj
 			}
 		}
+		claims = append(claims, turnClaim{Source: src, Subject: subj, Claims: evStrs(e, "claims"), TS: ts, Outcome: evKind(e)})
 		live = append(live, map[string]any{
 			"ts": ts, "age_s": age, "outcome": evKind(e), "source": src,
 			"subject": subj, "rationale": clipText(evStr(e, "rationale"), 60),
@@ -375,7 +397,78 @@ func (s *Server) fleetPaneTurns(now time.Time) (state, meta string, live []map[s
 		})
 	}
 	meta = fmt.Sprintf("%d live / %d events", len(live), len(events))
-	return "ok", meta, live, claimByAgent, newestByAgent
+	return "ok", meta, live, claimByAgent, newestByAgent, claims
+}
+
+// claimMatchesLane scores how well one live turn belongs to a specific lane.
+// Shared agent types (two lanes with the same agent on different hosts) must
+// not both inherit the same claim: only a positive, unique match attaches it.
+func claimMatchesLane(c turnClaim, name, agent, host string) int {
+	score := 0
+	ln, la, lh := strings.ToLower(name), strings.ToLower(agent), strings.ToLower(host)
+	src := strings.ToLower(c.Source)
+	if ln != "" && src == ln {
+		score += 4
+	}
+	subj := strings.ToLower(c.Subject)
+	if ln != "" && strings.Contains(subj, ln) {
+		score += 3
+	}
+	if la != "" && src == la {
+		score += 1
+	}
+	for _, cl := range c.Claims {
+		lcl := strings.ToLower(cl)
+		if ln != "" && (lcl == ln || strings.Contains(lcl, "/"+ln) || strings.HasSuffix(lcl, ln)) {
+			score += 2
+		}
+		if lh != "" && strings.Contains(lcl, lh) {
+			score += 2
+		}
+	}
+	return score
+}
+
+// sharedLaneRow is one roster row participating in shared-agent attribution.
+type sharedLaneRow struct {
+	index int
+	name  string
+	agent string
+	host  string
+}
+
+// assignSharedClaims attributes each live turn from a shared agent type to at
+// most one lane. A turn names its lane (subject/claims/pane name) and gets the
+// unique highest-scoring row; ties or agent-only matches attach to no row.
+func assignSharedClaims(claims []turnClaim, rows []sharedLaneRow) map[int]*turnClaim {
+	out := map[int]*turnClaim{}
+	for i := range claims {
+		c := claims[i]
+		best := -1
+		bestIdx := -1
+		tied := false
+		for _, r := range rows {
+			if !strings.EqualFold(c.Source, r.name) && !strings.EqualFold(c.Source, r.agent) {
+				continue
+			}
+			sc := claimMatchesLane(c, r.name, r.agent, r.host)
+			if sc > best {
+				best, bestIdx, tied = sc, r.index, false
+			} else if sc == best {
+				tied = true
+			}
+		}
+		// score 1 is only the agent-type match: not enough to pick a lane.
+		if bestIdx < 0 || tied || best < 2 {
+			continue
+		}
+		if _, taken := out[bestIdx]; taken {
+			continue
+		}
+		cc := c
+		out[bestIdx] = &cc
+	}
+	return out
 }
 
 // ---- fleet_panes -----------------------------------------------------------
@@ -425,20 +518,54 @@ func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
 	}
 	now := s.now()
 	backoff := s.backoffState()
-	xsState, xsMeta, xsLive, claimByAgent, newestByAgent := s.fleetPaneTurns(now)
+	xsState, xsMeta, xsLive, claimByAgent, newestByAgent, turnClaims := s.fleetPaneTurns(now)
 	doc["xs"] = map[string]any{"state": xsState, "meta": xsMeta, "live": xsLive}
 	enriched := 0
+	_, decls, _ := s.paneDecls()
+	declHost := map[string]string{}
+	for _, d := range decls {
+		if d.Name != "" {
+			declHost[strings.ToLower(d.Name)] = d.Host
+		}
+	}
 	roster, _ := doc["roster"].(map[string]any)
 	if roster != nil {
 		rows, _ := roster["rows"].([]any)
+		// Count rows per agent type so a shared source (two lanes running the
+		// same agent type) is attributed by lane, never copied to both rows.
+		agentRows := map[string]int{}
 		for _, raw := range rows {
+			if r, _ := raw.(map[string]any); r != nil {
+				if ag := strings.ToLower(str(r, "agent")); ag != "" {
+					agentRows[ag]++
+				}
+			}
+		}
+		sharedRows := []sharedLaneRow{}
+		rowHost := func(r map[string]any) string {
+			h := str(r, "control")
+			if dh := declHost[strings.ToLower(str(r, "name"))]; dh != "" {
+				h = dh
+			}
+			return h
+		}
+		for i, raw := range rows {
+			r, _ := raw.(map[string]any)
+			if r == nil {
+				continue
+			}
+			if agentRows[strings.ToLower(str(r, "agent"))] > 1 {
+				sharedRows = append(sharedRows, sharedLaneRow{index: i, name: str(r, "name"), agent: str(r, "agent"), host: rowHost(r)})
+			}
+		}
+		sharedClaims := assignSharedClaims(turnClaims, sharedRows)
+		for i, raw := range rows {
 			row, _ := raw.(map[string]any)
 			if row == nil {
 				continue
 			}
 			session := str(row, "session")
 			if session == "" {
-				_, decls, _ := s.paneDecls()
 				for _, d := range decls {
 					if d.Name == str(row, "name") {
 						session = d.Session
@@ -448,12 +575,22 @@ func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
 			agent := str(row, "agent")
 			claimed := false
 			if agent != "" {
-				if c := claimByAgent[agent]; c != "" {
-					row["claim"] = c
+				if agentRows[strings.ToLower(agent)] <= 1 {
+					if c := claimByAgent[agent]; c != "" {
+						row["claim"] = c
+						claimed = true
+					}
+					if n := newestByAgent[agent]; n != "" {
+						row["newest"] = n
+					}
+				} else if tc := sharedClaims[i]; tc != nil {
+					row["claim"] = tc.Subject
 					claimed = true
-				}
-				if n := newestByAgent[agent]; n != "" {
-					row["newest"] = n
+					hhmm := ""
+					if len(tc.TS) >= 16 {
+						hhmm = tc.TS[11:16]
+					}
+					row["newest"] = strings.TrimSpace(hhmm + " " + tc.Outcome)
 				}
 			}
 			key := session + ":" + str(row, "window")

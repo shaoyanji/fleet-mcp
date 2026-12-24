@@ -16,15 +16,15 @@ import (
 func directorInventory() map[string]any {
 	return map[string]any{
 		"hosts": map[string]any{
-			"delphi": map[string]any{"kind": "nixos", "status": "active", "network": map[string]any{"tailscale": true}},
+			"control": map[string]any{"kind": "nixos", "status": "active", "network": map[string]any{"tailscale": true}},
 		},
 		"panes": map[string]any{
-			"host":    "delphi",
+			"host":    "control",
 			"session": "agents",
 			"windows": []any{
-				map[string]any{"window": 1, "name": "freebuff", "agent": "freebuff", "host": "delphi"},
-				map[string]any{"window": 2, "name": "devin-local", "agent": "devin", "host": "delphi"},
-				map[string]any{"window": 3, "name": "agy", "agent": "agy", "host": "delphi"},
+				map[string]any{"window": 1, "name": "pane-a", "agent": "pane-a", "host": "control"},
+				map[string]any{"window": 2, "name": "pane-b", "agent": "coder", "host": "control"},
+				map[string]any{"window": 3, "name": "pane-c", "agent": "pane-c", "host": "control"},
 			},
 		},
 	}
@@ -52,7 +52,7 @@ func newDirectorServer(t *testing.T, turnsURL string) (*Server, *tmuxStub) {
 	s.nowFn = func() time.Time { return time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC) }
 	s.sleepFn = func(time.Duration) {}
 	stub := &tmuxStub{
-		windows: "agents:1\tfreebuff\nagents:2\tdevin-local\nagents:3\tagy\n",
+		windows: "agents:1\tpane-a\nagents:2\tpane-b\nagents:3\tagy\n",
 		tail:    map[string]string{},
 	}
 	s.execFn = func(timeout time.Duration, dir string, env []string, name string, args ...string) (string, int, error) {
@@ -104,12 +104,12 @@ func newDirectorServer(t *testing.T, turnsURL string) (*Server, *tmuxStub) {
 	return s, stub
 }
 
-const fleetpaneFixture = `{"ts":"2026-12-24T12:00:00Z","host":"delphi","read_only":true,
- "hosts":[{"via":"local","status":"ok","host":"delphi","detail":""}],
- "panes":[{"host":"delphi","lane":"agents:1.1","cmd":"freebuff","cpu_pct":1,"alt_screen":false,"state":"IDLE","quiet_s":5,"flag":"-","last":"token=ABCDEF123456","title":"t"}],
+const fleetpaneFixture = `{"ts":"2026-12-24T12:00:00Z","host":"control","read_only":true,
+ "hosts":[{"via":"local","status":"ok","host":"control","detail":""}],
+ "panes":[{"host":"control","lane":"agents:1.1","cmd":"pane-a","cpu_pct":1,"alt_screen":false,"state":"IDLE","quiet_s":5,"flag":"-","last":"token=ABCDEF123456","title":"t"}],
  "roster":{"source":"override","declared":2,"rows":[
-   {"control":"delphi","session":"agents","window":"1","name":"freebuff","agent":"freebuff","state":"IDLE","note":"","claim":"-","newest":"-"},
-   {"control":"delphi","session":"agents","window":"2","name":"devin-local","agent":"devin","state":"BUSY","note":"","claim":"-","newest":"-"}]},
+   {"control":"control","session":"agents","window":"1","name":"pane-a","agent":"pane-a","state":"IDLE","note":"","claim":"-","newest":"-"},
+   {"control":"control","session":"agents","window":"2","name":"pane-b","agent":"coder","state":"BUSY","note":"","claim":"-","newest":"-"}]},
  "xs":{"state":"ok","meta":"0 scanned","live":[]},
  "git":[],"counts":{"panes":1}}`
 
@@ -143,18 +143,18 @@ func TestFleetPanesEnrichesBackoffAndRedacts(t *testing.T) {
 	r0 := rows[0].(map[string]any)
 	r1 := rows[1].(map[string]any)
 	if r0["eligible_for_dispatch"] != true {
-		t.Errorf("freebuff should be eligible: %v", r0)
+		t.Errorf("pane-a should be eligible: %v", r0)
 	}
 	bo0 := r0["backoff"].(map[string]any)
 	if bo0["due"] != true {
-		t.Errorf("freebuff backoff should be due: %v", bo0)
+		t.Errorf("pane-a backoff should be due: %v", bo0)
 	}
 	if r1["eligible_for_dispatch"] != false {
-		t.Errorf("busy devin-local must not be eligible: %v", r1)
+		t.Errorf("busy pane-b must not be eligible: %v", r1)
 	}
 	bo1 := r1["backoff"].(map[string]any)
 	if bo1["due"] != false || bo1["remaining_s"].(float64) <= 0 {
-		t.Errorf("devin-local backoff should be cooling down: %v", bo1)
+		t.Errorf("pane-b backoff should be cooling down: %v", bo1)
 	}
 	// redaction of emitted strings (map value, before JSON HTML escaping)
 	last := str(out["panes"].([]any)[0].(map[string]any), "last")
@@ -181,7 +181,7 @@ func TestFleetPanesEnrichesBackoffAndRedacts(t *testing.T) {
 func TestFleetPaneTailRedactsTruncatesAndValidates(t *testing.T) {
 	s, stub := newDirectorServer(t, "")
 	stub.tail["agents:1"] = "hello\nAuthorization: Bearer sk-abcdefghijklmnopqrstuvwx\n"
-	out, isErr, msg := callTool(t, s, "fleet_pane_tail", map[string]any{"pane": "freebuff", "lines": 5})
+	out, isErr, msg := callTool(t, s, "fleet_pane_tail", map[string]any{"pane": "pane-a", "lines": 5})
 	if isErr {
 		t.Fatalf("fleet_pane_tail: %s", msg)
 	}
@@ -194,12 +194,12 @@ func TestFleetPaneTailRedactsTruncatesAndValidates(t *testing.T) {
 	}
 	// invalid pane lists valid names
 	if _, isErr, msg := callTool(t, s, "fleet_pane_tail", map[string]any{"pane": "ghost"}); !isErr ||
-		!strings.Contains(msg, "freebuff") || !strings.Contains(msg, "devin-local") {
+		!strings.Contains(msg, "pane-a") || !strings.Contains(msg, "pane-b") {
 		t.Errorf("unknown pane must list valid names: %v %s", isErr, msg)
 	}
 	// oversize tail truncates on a rune boundary within 16 KiB
 	stub.tail["agents:1"] = strings.Repeat("é", 12000)
-	out2, isErr, msg := callTool(t, s, "fleet_pane_tail", map[string]any{"pane": "freebuff"})
+	out2, isErr, msg := callTool(t, s, "fleet_pane_tail", map[string]any{"pane": "pane-a"})
 	if isErr {
 		t.Fatalf("tail truncate: %s", msg)
 	}
@@ -216,11 +216,11 @@ func TestFleetPaneTailRedactsTruncatesAndValidates(t *testing.T) {
 
 func turnsFixture() string {
 	return `{"count":5,"scanned":5,"truncated":false,"events":[
- {"_frame":"f1","id":"u1","ts":"2026-12-24T11:55:00Z","source":"freebuff","subject":"nixconfig:e","action":"route|work e","outcome":"in_progress","claims":["scripts/task"],"files_changed":["scripts/task/new.sh"]},
- {"_frame":"f2","id":"u2","ts":"2026-12-24T11:40:00Z","source":"devin","subject":"nixconfig:b","action":"route|work b","outcome":"blocked: waiting","claims":["scripts/task/x.sh"],"files_changed":[]},
- {"_frame":"f3","id":"u3","ts":"2026-12-24T11:50:00Z","source":"agy","subject":"nixconfig:a","action":"fix thing","outcome":"in_progress","claims":["docs/"],"files_changed":["scripts/task/drift.sh"]},
+ {"_frame":"f1","id":"u1","ts":"2026-12-24T11:55:00Z","source":"pane-a","subject":"nixconfig:e","action":"route|work e","outcome":"in_progress","claims":["scripts/task"],"files_changed":["scripts/task/new.sh"]},
+ {"_frame":"f2","id":"u2","ts":"2026-12-24T11:40:00Z","source":"coder","subject":"nixconfig:b","action":"route|work b","outcome":"blocked: waiting","claims":["scripts/task/x.sh"],"files_changed":[]},
+ {"_frame":"f3","id":"u3","ts":"2026-12-24T11:50:00Z","source":"pane-c","subject":"nixconfig:a","action":"fix thing","outcome":"in_progress","claims":["docs/"],"files_changed":["scripts/task/drift.sh"]},
  {"_frame":"f4","id":"u4","ts":"2026-12-10T10:00:00Z","source":"luna","subject":"nixconfig:c","action":"old work","outcome":"in_progress","claims":["hosts/"]},
- {"_frame":"f5","id":"u5","ts":"2026-12-24T11:00:00Z","source":"agy","subject":"nixconfig:d","action":"finished","outcome":"done","claims":["docs/"]}
+ {"_frame":"f5","id":"u5","ts":"2026-12-24T11:00:00Z","source":"pane-c","subject":"nixconfig:d","action":"finished","outcome":"done","claims":["docs/"]}
 ]}`
 }
 
@@ -294,7 +294,7 @@ func TestTurnsQueueLiveStaleDupsDriftSearch(t *testing.T) {
 		t.Fatalf("queue subject: %s", msg)
 	}
 	v2 := sv["verdict"].(map[string]any)
-	if v2["state"] != "live" || !strings.Contains(str(v2, "text"), "agy is in_progress on nixconfig:a") {
+	if v2["state"] != "live" || !strings.Contains(str(v2, "text"), "pane-c is in_progress on nixconfig:a") {
 		t.Errorf("subject verdict = %v", v2)
 	}
 }
@@ -303,9 +303,9 @@ func TestTurnsQueueLiveStaleDupsDriftSearch(t *testing.T) {
 
 func reapFixture(now string) string {
 	return `{"count":4,"scanned":4,"truncated":false,"events":[
- {"_frame":"r1","id":"u1","ts":"2026-12-24T10:00:00Z","source":"agy","subject":"nixconfig:new","action":"finished the new thing","outcome":"done","claims":["x"]},
- {"_frame":"r2","id":"u2","ts":"2026-12-24T09:00:00Z","source":"agy","subject":"nixconfig:old","action":"old order","outcome":"in_progress","claims":["x"]},
- {"_frame":"r3","id":"u3","ts":"2026-12-24T08:00:00Z","source":"devin","subject":"nixconfig:crashed","action":"silent order","outcome":"in_progress","claims":["y"]}
+ {"_frame":"r1","id":"u1","ts":"2026-12-24T10:00:00Z","source":"pane-c","subject":"nixconfig:new","action":"finished the new thing","outcome":"done","claims":["x"]},
+ {"_frame":"r2","id":"u2","ts":"2026-12-24T09:00:00Z","source":"pane-c","subject":"nixconfig:old","action":"old order","outcome":"in_progress","claims":["x"]},
+ {"_frame":"r3","id":"u3","ts":"2026-12-24T08:00:00Z","source":"coder","subject":"nixconfig:crashed","action":"silent order","outcome":"in_progress","claims":["y"]}
 ]}`
 }
 
@@ -412,7 +412,7 @@ func TestTurnsNotePostValidateAndDryRun(t *testing.T) {
 
 func dispatchArgs(extra map[string]any) map[string]any {
 	a := map[string]any{
-		"pane": "agy", "subject": "nixconfig:task-1", "action": "implement the thing",
+		"pane": "pane-c", "subject": "nixconfig:task-1", "action": "implement the thing",
 		"claims": []string{"scripts/task"}, "source": "fleet-director",
 	}
 	for k, v := range extra {
@@ -424,7 +424,7 @@ func dispatchArgs(extra map[string]any) map[string]any {
 func TestFleetAgentDispatchGuards(t *testing.T) {
 	fake := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /v1/events": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"count":1,"events":[{"_frame":"f1","ts":"2026-12-24T11:50:00Z","source":"devin","subject":"nixconfig:other","action":"work","outcome":"in_progress","claims":["scripts/task/x.sh"]}]}`))
+			w.Write([]byte(`{"count":1,"events":[{"_frame":"f1","ts":"2026-12-24T11:50:00Z","source":"coder","subject":"nixconfig:other","action":"work","outcome":"in_progress","claims":["scripts/task/x.sh"]}]}`))
 		},
 		"POST /v1/events": func(w http.ResponseWriter, r *http.Request) { jsonOK(w, map[string]any{"id": "f"}) },
 	})

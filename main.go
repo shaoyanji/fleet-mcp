@@ -1,30 +1,38 @@
-// fleet-mcp — the nixconfig fleet MCP server: a stateless JSON-RPC 2.0
-// (Streamable HTTP) server that answers fleet questions (inventory, tailnet,
-// nixconfig repo, sops secrets) and runs the fleet's own mutating tasks.
+// fleet-mcp — a stateless JSON-RPC 2.0 (Streamable HTTP) MCP server that
+// answers fleet questions (inventory, tailnet, repo, sops key paths) and runs
+// controlled mutating tasks. All site-specific values come from the environment
+// or the compiled inventory; the public binary carries no personal defaults.
 //
-// It is hosted on delphi behind two edges: a tailnet `tailscale serve` mount
-// (tailnet peers are trusted by source address) and the public
-// fleet.bountystash.com Cloudflare Tunnel (token required). Auth is one rule:
-// a bearer token in a header or `?token=` for the internet, and the tailnet
-// range 100.64.0.0/10 for peers; no OAuth, no session.
+// It can be reached behind two edges: a tailnet `tailscale serve` mount
+// (tailnet peers are trusted by source address) and a public Cloudflare Tunnel
+// (token required). Auth is one rule: a bearer token in a header or `?token=`
+// for the internet, and the tailnet range 100.64.0.0/10 for peers; no OAuth,
+// no session.
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
-var version = "dev"
+var (
+	version = "0.8.0"
+	commit  = ""
+	date    = ""
+)
 
 // Config is the runtime contract, all from the environment (the systemd unit
 // writes them; nothing is a command-line secret).
@@ -35,9 +43,20 @@ type Config struct {
 	RepoDir      string
 	PublicURL    string
 	TailnetURL   string
-	HostName     string
-	// Upstream APIs on delphi that the namespaced tools read through. Loopback
-	// defaults: the fleet never dials a caller-supplied URL.
+	// HostName is the short control-host name (FLEET_CONTROL_HOST, default the
+	// local hostname). RelayHost is the LAN power-relay host name
+	// (FLEET_RELAY_HOST). DenyShutdownHosts is the extra hard deny list.
+	HostName          string
+	RelayHost         string
+	DenyShutdownHosts []string
+	SentinelPeerName  string
+	TailnetDomain     string
+	Toolsets          []string
+	ReadOnly          bool
+	LogLevel          string
+	LogFormat         string
+	// Upstream APIs on the control host that the namespaced tools read through.
+	// Loopback defaults: the server never dials a caller-supplied URL.
 	MailAtlasURL    string
 	AppflowURL      string
 	AppflowAPIURL   string
@@ -45,13 +64,12 @@ type Config struct {
 	AgentTurnsURL   string
 	AppflowBearer   string
 	AgentTurnsToken string
-	// Sentinel + gatus: frieren's sentinel over the tailnet (delphi resolves
-	// `frieren` to the LAN address it cannot reach, so the tailnet IP is the
-	// default) and delphi's own loopback mount.
+	// Sentinel + gatus: the peer's sentinel over the tailnet and the control
+	// host's own loopback mount.
 	SentinelURL      string
 	SentinelLocalURL string
 	GatusURL         string
-	// Power: the relay on frieren, gated behind FLEET_POWER_ENABLED.
+	// Power: the relay host, gated behind FLEET_POWER_ENABLED.
 	PowerEnabled    bool
 	RelayTarget     string
 	RelayKey        string
@@ -76,19 +94,45 @@ func envOr(k, def string) string {
 	return def
 }
 
+func envCSV(k string) []string {
+	out := []string{}
+	for _, p := range strings.Split(os.Getenv(k), ",") {
+		if v := strings.ToLower(strings.TrimSpace(p)); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func loadConfig() *Config {
 	h, _ := os.Hostname()
+	control := envOr("FLEET_CONTROL_HOST", h)
+	relayHost := strings.ToLower(strings.TrimSpace(os.Getenv("FLEET_RELAY_HOST")))
+	toolsetsRaw := envOr("FLEET_TOOLSETS", "all")
+	toolsets := []string{}
+	for _, p := range strings.Split(toolsetsRaw, ",") {
+		if v := strings.ToLower(strings.TrimSpace(p)); v != "" {
+			toolsets = append(toolsets, v)
+		}
+	}
 	return &Config{
-		Port:         envOr("PORT", "8108"),
-		Token:        strings.TrimSpace(os.Getenv("FLEET_MCP_TOKEN")),
-		AllowTailnet: envOr("FLEET_MCP_TAILNET_ALLOW", "1") != "0",
-		RepoDir:      envOr("NIXCONFIG_DIR", "/home/devji/Documents/nixconfig"),
-		PublicURL:    strings.TrimSpace(os.Getenv("PUBLIC_URL")),
-		TailnetURL:   strings.TrimSpace(os.Getenv("TAILNET_URL")),
-		HostName:     h,
-		// Loopback upstream defaults (delphi): mail-atlas nginx vhost, appflow
-		// board (bearer-gated writes), the archive API behind it, job-db-scraper,
-		// and the xs agent-turns shim.
+		Port:              envOr("PORT", "8108"),
+		Token:             strings.TrimSpace(os.Getenv("FLEET_MCP_TOKEN")),
+		AllowTailnet:      envOr("FLEET_MCP_TAILNET_ALLOW", "1") != "0",
+		RepoDir:           envOr("NIXCONFIG_DIR", expandHome("~/Documents/nixconfig")),
+		PublicURL:         strings.TrimSpace(os.Getenv("PUBLIC_URL")),
+		TailnetURL:        strings.TrimSpace(os.Getenv("TAILNET_URL")),
+		HostName:          control,
+		RelayHost:         relayHost,
+		DenyShutdownHosts: envCSV("FLEET_DENY_SHUTDOWN_HOSTS"),
+		SentinelPeerName:  strings.ToLower(envOr("FLEET_SENTINEL_PEER_NAME", "relay")),
+		TailnetDomain:     envOr("FLEET_TAILNET_DOMAIN", "tailnet.example"),
+		Toolsets:          toolsets,
+		ReadOnly:          envOr("FLEET_READONLY", "") == "true",
+		LogLevel:          envOr("FLEET_LOG_LEVEL", "info"),
+		LogFormat:         envOr("FLEET_LOG_FORMAT", "text"),
+		// Loopback upstream defaults: mail-atlas vhost, appflow board, its archive
+		// API, the job postings API, and the agent-turns shim.
 		MailAtlasURL:        envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
 		AppflowURL:          envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
 		AppflowAPIURL:       envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
@@ -96,13 +140,13 @@ func loadConfig() *Config {
 		AgentTurnsURL:       envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
 		AppflowBearer:       strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
 		AgentTurnsToken:     strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
-		SentinelURL:         envOr("FLEET_SENTINEL_URL", "https://100.97.61.65/sentinel/status.json"),
+		SentinelURL:         strings.TrimSpace(os.Getenv("FLEET_SENTINEL_URL")),
 		SentinelLocalURL:    envOr("FLEET_SENTINEL_LOCAL_URL", "http://127.0.0.1/sentinel/status.json"),
 		GatusURL:            envOr("FLEET_GATUS_URL", "http://127.0.0.1:8181"),
 		PowerEnabled:        envOr("FLEET_POWER_ENABLED", "") == "true",
-		RelayTarget:         envOr("FLEET_POWER_RELAY", "devji@100.97.61.65"),
-		RelayKey:            envOr("FLEET_POWER_RELAY_KEY", "/home/devji/.config/fleet-mcp/power_key"),
-		RelayKnownHosts:     envOr("FLEET_POWER_RELAY_KNOWN_HOSTS", "/home/devji/.config/fleet-mcp/power_known_hosts"),
+		RelayTarget:         strings.TrimSpace(os.Getenv("FLEET_POWER_RELAY")),
+		RelayKey:            envOr("FLEET_POWER_RELAY_KEY", expandHome("~/.config/fleet-mcp/power_key")),
+		RelayKnownHosts:     envOr("FLEET_POWER_RELAY_KNOWN_HOSTS", expandHome("~/.config/fleet-mcp/power_known_hosts")),
 		PowerAuditLog:       envOr("FLEET_POWER_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/power-audit.jsonl")),
 		PowerAuditTurns:     envOr("FLEET_POWER_AUDIT_TURNS", "") == "true",
 		TmuxTmpDir:          envOr("TMUX_TMPDIR", "/run/user/1000"),
@@ -243,11 +287,33 @@ func (s *Server) authorize(r *http.Request) (bool, string) {
 	return false, ""
 }
 
+func (s *Server) relayName() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.RelayHost) != "" {
+		return s.cfg.RelayHost
+	}
+	return "relay"
+}
+
+func (s *Server) sentinelPeerName() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.SentinelPeerName) != "" {
+		return strings.ToLower(strings.TrimSpace(s.cfg.SentinelPeerName))
+	}
+	return "relay"
+}
+
+func (s *Server) sentinelControlName() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.HostName) != "" {
+		return strings.ToLower(strings.TrimSpace(s.cfg.HostName))
+	}
+	return "control"
+}
+
 func (s *Server) info(how string) map[string]any {
 	return map[string]any{
 		"service": "fleet-mcp",
 		"status":  "ok",
 		"version": version,
+		"commit":  commit,
 		"host":    s.cfg.HostName,
 		"auth": map[string]any{
 			"token_required": s.cfg.Token != "",
@@ -258,12 +324,15 @@ func (s *Server) info(how string) map[string]any {
 		"public_url":  s.cfg.PublicURL,
 		"tailnet_url": s.cfg.TailnetURL,
 		"repo_dir":    s.cfg.RepoDir,
+		"toolsets":    s.activeToolsetsList(),
+		"read_only":   s.cfg.ReadOnly,
+		"tool_count":  len(s.toolList()),
 		"upstreams": map[string]any{
 			"mail_atlas": s.cfg.MailAtlasURL, "appflow": s.cfg.AppflowURL, "appflow_api": s.cfg.AppflowAPIURL,
 			"jobs": s.cfg.JobsURL, "agent_turns": s.cfg.AgentTurnsURL,
 			"appflow_bearer": s.cfg.AppflowBearer != "", "agent_turns_token": s.cfg.AgentTurnsToken != "",
 		},
-		"tools": toolNames(),
+		"tools": s.toolNames(),
 		"how":   "POST JSON-RPC 2.0 to / : initialize, tools/list, tools/call",
 	}
 }
@@ -319,7 +388,7 @@ func (s *Server) serveRoot(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusAccepted)
 		return
 	}
-	log.Printf("rpc method=%s auth=%s", req.Method, how)
+	slog.Info("rpc", "method", req.Method, "auth", how)
 	res, rerr := s.handle(req.Method, req.Params)
 	if rerr != nil {
 		jsonResp(w, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": rerr}, http.StatusOK)
@@ -380,7 +449,7 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 		}, nil
 	case "tools/list":
 		t := []map[string]any{}
-		for _, tl := range tools(s) {
+		for _, tl := range s.toolList() {
 			t = append(t, map[string]any{"name": tl.Name, "description": tl.Desc, "inputSchema": tl.Schema})
 		}
 		return map[string]any{"tools": t}, nil
@@ -392,7 +461,7 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 		if err := json.Unmarshal(params, &p); err != nil {
 			return nil, rpcErr(-32602, "invalid params: "+err.Error())
 		}
-		for _, tl := range tools(s) {
+		for _, tl := range s.toolList() {
 			if tl.Name != p.Name {
 				continue
 			}
@@ -418,33 +487,105 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 	return nil, rpcErr(-32601, "method not found")
 }
 
-func newMux(s *Server) *http.ServeMux {
+func newMux(s *Server) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, r *http.Request) {
-		jsonResp(w, map[string]any{"status": "ok", "service": "fleet-mcp", "version": version}, http.StatusOK)
+		jsonResp(w, map[string]any{
+			"status": "ok", "service": "fleet-mcp", "version": version, "commit": commit,
+			"toolsets": s.activeToolsetsList(), "read_only": s.cfg.ReadOnly, "tools": len(s.toolList()),
+		}, http.StatusOK)
+	})
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		if _, _, err := s.inventory(); err != nil {
+			jsonResp(w, map[string]any{"status": "unavailable", "service": "fleet-mcp", "version": version,
+				"reason": redactPaneText(truncateStr(err.Error(), 200))}, http.StatusServiceUnavailable)
+			return
+		}
+		jsonResp(w, map[string]any{"status": "ready", "service": "fleet-mcp", "version": version,
+			"toolsets": s.activeToolsetsList(), "read_only": s.cfg.ReadOnly}, http.StatusOK)
 	})
 	mux.HandleFunc("/", s.serveRoot)
-	return mux
+	return http.MaxBytesHandler(mux, 1<<20)
+}
+
+// setupLogging routes slog through the secret redactor: every string attribute
+// is passed through redactPaneText before it is written.
+func setupLogging(cfg *Config) {
+	lvl := slog.LevelInfo
+	switch strings.ToLower(strings.TrimSpace(cfg.LogLevel)) {
+	case "debug":
+		lvl = slog.LevelDebug
+	case "warn", "warning":
+		lvl = slog.LevelWarn
+	case "error":
+		lvl = slog.LevelError
+	}
+	opts := &slog.HandlerOptions{
+		Level: lvl,
+		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
+			if a.Value.Kind() == slog.KindString {
+				a.Value = slog.StringValue(redactPaneText(a.Value.String()))
+			}
+			return a
+		},
+	}
+	var h slog.Handler
+	if strings.EqualFold(strings.TrimSpace(cfg.LogFormat), "json") {
+		h = slog.NewJSONHandler(os.Stderr, opts)
+	} else {
+		h = slog.NewTextHandler(os.Stderr, opts)
+	}
+	slog.SetDefault(slog.New(h))
 }
 
 func main() {
 	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-version") {
-		fmt.Println("fleet-mcp " + version)
+		if commit != "" {
+			fmt.Printf("fleet-mcp %s (%s)\n", version, commit)
+		} else {
+			fmt.Println("fleet-mcp " + version)
+		}
 		return
 	}
 	cfg := loadConfig()
+	setupLogging(cfg)
 	if cfg.Token == "" {
-		log.Printf("fleet-mcp: FLEET_MCP_TOKEN is unset — every caller is allowed (tailnet-only deployment)")
+		slog.Warn("FLEET_MCP_TOKEN is unset — every caller is allowed (tailnet-only deployment)")
 	}
 	if !cfg.AllowTailnet {
-		log.Printf("fleet-mcp: tailnet bypass disabled (FLEET_MCP_TAILNET_ALLOW=0)")
+		slog.Info("tailnet bypass disabled (FLEET_MCP_TAILNET_ALLOW=0)")
 	}
 	s := &Server{cfg: cfg}
 	srv := &http.Server{
 		Addr:              "127.0.0.1:" + cfg.Port,
 		Handler:           newMux(s),
 		ReadHeaderTimeout: 15 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      120 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
-	log.Printf("fleet-mcp %s listening on %s (repo %s)", version, srv.Addr, cfg.RepoDir)
-	log.Fatal(srv.ListenAndServe())
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	errCh := make(chan error, 1)
+	go func() {
+		slog.Info("listening", "version", version, "addr", srv.Addr, "repo", cfg.RepoDir,
+			"toolsets", s.activeToolsetsList(), "read_only", cfg.ReadOnly, "tools", len(s.toolList()))
+		errCh <- srv.ListenAndServe()
+	}()
+	select {
+	case err := <-errCh:
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("server stopped", "err", err)
+			os.Exit(1)
+		}
+	case <-ctx.Done():
+		slog.Info("shutdown signal received, draining")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			slog.Warn("graceful shutdown timed out", "err", err)
+		}
+		slog.Info("shutdown complete")
+	}
 }

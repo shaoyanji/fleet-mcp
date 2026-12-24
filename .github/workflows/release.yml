@@ -12,19 +12,37 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.21"
+          cache: false
       - name: Vet + test
         run: |
           go vet ./...
-          go test ./...
-      - name: Build linux/arm64 and linux/amd64
+          go test -race ./...
+          bash scripts/check-sanitize.sh
+      - name: Build release tarballs
         run: |
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o fleet-mcp-linux-arm64 .
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w -X main.version=${GITHUB_REF_NAME#v}" -o fleet-mcp-linux-amd64 .
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          COMMIT="$(git rev-parse --short HEAD)"
+          DATE="$(git show -s --format=%cI HEAD)"
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            name="fleet-mcp-${VERSION}-${os}-${arch}"
+            CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -buildvcs=false \
+              -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}" \
+              -o "dist/${name}/fleet-mcp" .
+            cp LICENSE README.md "dist/${name}/"
+            tar -C dist --sort=name --mtime="@$(git show -s --format=%ct HEAD)" \
+              --owner=0 --group=0 --numeric-owner -czf "dist/${name}.tar.gz" "${name}"
+          done
+          (cd dist && sha256sum fleet-mcp-*.tar.gz > SHA256SUMS)
       - name: Create release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create "$GITHUB_REF_NAME" fleet-mcp-linux-arm64 fleet-mcp-linux-amd64 \
+          gh release create "$GITHUB_REF_NAME" \
+            dist/fleet-mcp-*.tar.gz dist/SHA256SUMS \
             --generate-notes --title "$GITHUB_REF_NAME"
   nix:
     name: nix (${{ matrix.system }})

@@ -8,33 +8,33 @@ import (
 
 func fixtureStatus() *tsStatus {
 	return &tsStatus{
-		BackendState: "Running", MagicDNSSuffix: "cloudforest-kardashev.ts.net",
-		Self: tsPeer{HostName: "delphi", DNSName: "delphi.cloudforest-kardashev.ts.net.", TailscaleIPs: []string{"100.123.145.53"}},
+		BackendState: "Running", MagicDNSSuffix: "tailnet.example",
+		Self: tsPeer{HostName: "control", DNSName: "control.tailnet.example.", TailscaleIPs: []string{"100.123.145.53"}},
 		Peer: map[string]tsPeer{
-			"k1": {HostName: "penguin", DNSName: "penguin-1.cloudforest-kardashev.ts.net.", Online: false, LastSeen: "2026-11-30T07:23:27.1Z", TailscaleIPs: []string{"100.112.14.14"}, Relay: "fra"},
-			"k2": {HostName: "penguin", DNSName: "penguin.cloudforest-kardashev.ts.net.", Online: true, LastSeen: "0001-01-01T00:00:00Z", TailscaleIPs: []string{"100.72.134.101"}, Relay: "nue"},
-			"k3": {HostName: "moto g35 5G", DNSName: "moto-g35-5g.cloudforest-kardashev.ts.net.", Online: false, LastSeen: "2026-12-19T16:10:47.1Z", TailscaleIPs: []string{"100.75.49.73"}, OS: "android"},
+			"k1": {HostName: "host-j", DNSName: "penguinHost-1.tailnet.example.", Online: false, LastSeen: "2026-11-30T07:23:27.1Z", TailscaleIPs: []string{"100.112.14.14"}, Relay: "fra"},
+			"k2": {HostName: "host-j", DNSName: "penguinHost.tailnet.example.", Online: true, LastSeen: "0001-01-01T00:00:00Z", TailscaleIPs: []string{"100.72.134.101"}, Relay: "nue"},
+			"k3": {HostName: "Device A", DNSName: "device-a.tailnet.example.", Online: false, LastSeen: "2026-12-19T16:10:47.1Z", TailscaleIPs: []string{"100.75.49.73"}, OS: "android"},
 		},
 	}
 }
 
 func TestNormHostAndFind(t *testing.T) {
-	if normHost("Moto G35 5G") != "moto-g35-5g" {
-		t.Errorf("normHost: %q", normHost("Moto G35 5G"))
+	if normHost("Device A") != "device-a" {
+		t.Errorf("normHost: %q", normHost("Device A"))
 	}
 	st := fixtureStatus()
 	// exact MagicDNS label wins over the stale -1 duplicate sharing HostName
-	p := st.find("penguin")
+	p := st.find("host-j")
 	if p == nil || p.Online != true || p.TailscaleIPs[0] != "100.72.134.101" {
-		t.Errorf("penguin resolved to %+v", p)
+		t.Errorf("penguinHost resolved to %+v", p)
 	}
 	// the -1 node is still reachable by its own label
-	if p := st.find("penguin-1"); p == nil || p.Online {
-		t.Errorf("penguin-1 resolved to %+v", p)
+	if p := st.find("penguinHost-1"); p == nil || p.Online {
+		t.Errorf("penguinHost-1 resolved to %+v", p)
 	}
 	// a HostName with spaces resolves through the DNS label
-	if p := st.find("moto-g35-5g"); p == nil || p.TailscaleIPs[0] != "100.75.49.73" {
-		t.Errorf("moto resolved to %+v", p)
+	if p := st.find("device-a"); p == nil || p.TailscaleIPs[0] != "100.75.49.73" {
+		t.Errorf("motoHost resolved to %+v", p)
 	}
 	if p := st.find("nope"); p != nil {
 		t.Errorf("unknown host matched %+v", p)
@@ -45,32 +45,32 @@ func TestJoinPeerUsesInventoryKeys(t *testing.T) {
 	st := fixtureStatus()
 	s := &Server{cfg: &Config{}}
 	// by tailscale_ip even when the name would not match
-	moto := map[string]any{"network": map[string]any{"tailscale": true, "tailscale_hostname": "moto-g35-5g", "tailscale_ip": "100.75.49.73"}}
-	if p := s.joinPeer(st, "moto", moto); p == nil || p.OS != "android" {
-		t.Errorf("joinPeer moto = %+v", p)
+	motoHost := map[string]any{"network": map[string]any{"tailscale": true, "tailscale_hostname": "device-a", "tailscale_ip": "100.75.49.73"}}
+	if p := s.joinPeer(st, "host-i", motoHost); p == nil || p.OS != "android" {
+		t.Errorf("joinPeer motoHost = %+v", p)
 	}
 	// by tailscale_hostname alone
-	m := map[string]any{"network": map[string]any{"tailscale": true, "tailscale_hostname": "moto-g35-5g"}}
-	if p := s.joinPeer(st, "moto", m); p == nil {
-		t.Errorf("joinPeer moto by hostname = nil")
+	m := map[string]any{"network": map[string]any{"tailscale": true, "tailscale_hostname": "device-a"}}
+	if p := s.joinPeer(st, "host-i", m); p == nil {
+		t.Errorf("joinPeer motoHost by hostname = nil")
 	}
 	// by name
-	penguin := map[string]any{"network": map[string]any{"tailscale": true}}
-	p := s.joinPeer(st, "penguin", penguin)
+	penguinHost := map[string]any{"network": map[string]any{"tailscale": true}}
+	p := s.joinPeer(st, "host-j", penguinHost)
 	if p == nil || !p.Online {
-		t.Errorf("joinPeer penguin = %+v", p)
+		t.Errorf("joinPeer penguinHost = %+v", p)
 	}
-	if matchBy(st, "penguin", penguin, p) != "name" {
-		t.Errorf("matchBy = %s", matchBy(st, "penguin", penguin, p))
+	if matchBy(st, "host-j", penguinHost, p) != "name" {
+		t.Errorf("matchBy = %s", matchBy(st, "host-j", penguinHost, p))
 	}
-	if matchBy(st, "moto", moto, s.joinPeer(st, "moto", moto)) != "tailscale_ip" {
-		t.Errorf("matchBy moto should be tailscale_ip")
+	if matchBy(st, "host-i", motoHost, s.joinPeer(st, "host-i", motoHost)) != "tailscale_ip" {
+		t.Errorf("matchBy motoHost should be tailscale_ip")
 	}
 }
 
 func TestPeerViewNoZeroTimeNoNullTags(t *testing.T) {
 	st := fixtureStatus()
-	on := st.find("penguin")
+	on := st.find("host-j")
 	b, _ := json.Marshal(peerView(on))
 	var v map[string]any
 	if err := json.Unmarshal(b, &v); err != nil {
@@ -85,7 +85,7 @@ func TestPeerViewNoZeroTimeNoNullTags(t *testing.T) {
 	if v["path"] != "relay" {
 		t.Errorf("path = %v", v["path"])
 	}
-	off := st.find("moto-g35-5g")
+	off := st.find("device-a")
 	bo, _ := json.Marshal(peerView(off))
 	if !strings.Contains(string(bo), `"last_seen":"2026-12-19T16:10:47Z"`) {
 		t.Errorf("offline peer last_seen: %s", bo)

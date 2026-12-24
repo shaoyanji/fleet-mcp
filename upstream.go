@@ -40,7 +40,7 @@ func redactSecrets(s string) string {
 	return s
 }
 
-// upstream is one loopback/tailnet HTTP API on delphi that a tool reads
+// upstream is one loopback/tailnet HTTP API on control that a tool reads
 // through: a base URL, an optional bearer and a client with a hard timeout and
 // a response cap. Base URLs come from the environment with loopback defaults —
 // no tool ever takes a URL from its arguments, so there is no SSRF surface.

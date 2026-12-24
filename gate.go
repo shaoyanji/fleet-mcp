@@ -14,7 +14,7 @@ import (
 	"time"
 )
 
-// nixconfig_check — the bounded gate runner. delphi has 2 OCPU and 11 GiB: a
+// nixconfig_check — the bounded gate runner. control has a small CPU budget and 11 GiB: a
 // gate that compiles or evaluates the whole flake is not a read, it is an
 // incident, so the runner is an ALLOWLIST of leaf gates that were each measured
 // read-only, one at a time (single-flight), under oom-guard.sh. `checks:flake`,
@@ -52,7 +52,7 @@ var checkRefusals = map[string]string{
 	"checks:quick":       "checks:quick fans out ~20 evals in parallel; individual targets are run one at a time instead",
 }
 
-// gateMu is the server-side single-flight for Nix work on a 2 OCPU host.
+// gateMu is the server-side single-flight for Nix work on a a small CPU budget host.
 var gateMu sync.Mutex
 
 func allowlistNames() []string {
@@ -139,9 +139,9 @@ func (s *Server) toolNixconfigCheck(args json.RawMessage) (any, error) {
 		}
 	}
 
-	// single-flight: refuse rather than queue Nix work on 2 OCPU.
+	// single-flight: refuse rather than queue Nix work on a small CPU budget.
 	if !gateMu.TryLock() {
-		return nil, errors.New("nixconfig_check: another gate is running (single-flight on delphi's 2 OCPU). Retry when it returns.")
+		return nil, errors.New("nixconfig_check: another gate is running (single-flight on control's a small CPU budget). Retry when it returns.")
 	}
 	defer gateMu.Unlock()
 

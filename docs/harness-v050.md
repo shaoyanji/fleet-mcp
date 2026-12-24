@@ -1,11 +1,11 @@
 # harness-v050 — fleet-mcp becomes the dendritic harness (flake-built, flake-hosted)
 
-Status: OPEN (2026-12-24). Owner: freebuff pane agents:1.1. Author: fleet steward.
+Status: OPEN (2026-12-24). Owner: pane-a pane agents:1.1. Author: fleet steward.
 
 ## Why
 
 `fleet-mcp` (this repo, public, Go) is deployed today by `taskfiles/fleet-mcp.yml`:
-it curls the GitHub release asset onto delphi and drops it in `~/fleet-mcp/bin`.
+it curls the GitHub release asset onto control and drops it in `~/fleet-mcp/bin`.
 That is a manual side door: not a Nix package, not reproducible, not what
 nixconfig does for every other service. The fleet also has no single tree view
 of who is working on what across machines.
@@ -15,7 +15,7 @@ of who is working on what across machines.
 1. `flake.nix` in this repo, nixpkgs input pinned, that builds the server with
    Nix's Go builder (`buildGoModule`, `vendorHash`, `ldflags -X main.version=...`):
    - `packages.<system>.default` and `.fleet-mcp` for `x86_64-linux` and
-     `aarch64-linux` (delphi is aarch64, frieren x86_64);
+     `aarch64-linux` (control is aarch64, relay x86_64);
    - `apps.<system>.default` running the built binary;
    - `checks.<system>.test` = the Go test suite built by nix;
    - `devShells.<system>.default` with go + gofmt/gopls for contributors.
@@ -35,26 +35,26 @@ of who is working on what across machines.
    rules (dry_run, denied hosts, secrets never exposed), and the tool map.
    Keep it a procedure, not a changelog.
 
-## Phase 2 — nixconfig hosts it the flake way (delphi)
+## Phase 2 — nixconfig hosts it the flake way (control)
 
 - nixconfig gets the package from this repo's flake (pinned rev/input in
   `flake.lock`, or `builtins.fetchTarball` if that is the repo's existing
   shape — follow the repo's own flake-input convention, do not invent a
-  second one) exposing `fleet-mcp` and a module that declares delphi's
+  second one) exposing `fleet-mcp` and a module that declares control's
   `systemd.user.services.fleet-mcp` with `ExecStart = ${fleet-mcp}/bin/fleet-mcp`.
 - The env file stays `~/.config/fleet-mcp/env` written from sops
   (`FLEET.MCP.TOKEN`, `APPFLOW_BOARD_BEARER`, `AGENT_TURNS_TOKEN`); never argv,
   never in the store.
 - Keep `taskfiles/fleet-mcp.yml` working for env/secrets/smoke; the binary
   stops being a hand-copied release asset.
-- Gate: `checks:host HOST=delphi MODE=eval` stays green; the live unit runs the
+- Gate: `checks:host HOST=control MODE=eval` stays green; the live unit runs the
   nix store path (`readlink /proc/<pid>/exe`).
 
 ## Phase 3 — the dendritic multiagent multi-machine harness
 
 The direction, to be built in slices, not in one commit: fleet-mcp is the
 trunk of a dendritic harness — one MCP endpoint where branches are machines
-(delphi, frieren, eisen, lumi …), twigs are lanes (agent panes, services,
+(control, relay, host-a, host-c …), twigs are lanes (agent panes, services,
 jobs), leaves are live subjects (agent turns, sentinel states, gates).
 
 First slice (read-only, ships in v0.5.0): a `fleet_tree` tool that returns
@@ -69,9 +69,9 @@ you, unless a slice truly needs it.
 ## Acceptance (report this back, no prose-only claims)
 
 - `git log` shows the flake commit, CI link/run id green on the tag;
-- `nix build .#fleet-mcp` succeeds on delphi (aarch64) and reports the store
+- `nix build .#fleet-mcp` succeeds on control (aarch64) and reports the store
   path + `--version` of the built binary;
-- with nixconfig: `checks:host HOST=delphi MODE=eval` rc=0 and `readlink
+- with nixconfig: `checks:host HOST=control MODE=eval` rc=0 and `readlink
   /proc/<pid>/exe` of the running unit points into /nix/store;
 - the skill file exists and is referenced from README;
 - `fleet_tree` answers on the live MCP (or Phase 3 is explicitly deferred in

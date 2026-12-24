@@ -43,9 +43,9 @@ type sentinelView struct {
 var sentinelStaleRe = regexp.MustCompile(`^peer-stale:([A-Za-z0-9_-]+):`)
 
 // peerBudgetH is the staleness budget for a peer: the fleet default (1.0 h,
-// the collector's own default) overridden per host by frieren's
+// the collector's own default) overridden per host by the sentinel peer's
 // services.fleetSentinel.ingest.peerMaxAgeHoursByHost. The budget is read
-// from the repo, never from the caller, so a raised expectation (stark = 48 h,
+// from the repo, never from the caller, so a raised expectation (host-g = 48 h,
 // a kiosk that sleeps) is visible next to the age it is measured against.
 func (s *Server) peerBudgets() (map[string]float64, float64) {
 	def := 1.0
@@ -55,8 +55,9 @@ func (s *Server) peerBudgets() (map[string]float64, float64) {
 		}
 	}
 	out := map[string]float64{}
-	// frieren's configuration is where the per-host expectations are declared.
-	for _, rel := range []string{"hosts/frieren/configuration.nix", "hosts/frieren/infra-stack.nix"} {
+	// The sentinel peer's configuration is where per-host expectations live.
+	peer := s.relayName()
+	for _, rel := range []string{"hosts/" + peer + "/configuration.nix", "hosts/" + peer + "/infra-stack.nix"} {
 		b, err := os.ReadFile(s.cfg.RepoDir + "/" + rel)
 		if err != nil {
 			continue
@@ -198,7 +199,7 @@ type gatusEndpoint struct {
 	} `json:"results"`
 }
 
-// gatusStatus reads delphi's Gatus endpoint list and keeps only the newest
+// gatusStatus reads control's Gatus endpoint list and keeps only the newest
 // result per endpoint (50 samples × 15 endpoints is 150 KB of history the
 // caller never asked for).
 func (s *Server) gatusStatus(ctx context.Context) (map[string]any, []map[string]any) {
@@ -267,16 +268,18 @@ func (s *Server) toolFleetSentinel(args json.RawMessage) (any, error) {
 		includeGatus = *a.IncludeGatus
 	}
 	host := strings.TrimSpace(strings.ToLower(a.Host))
-	valid := []string{"frieren", "delphi"}
+	peer := s.sentinelPeerName()
+	control := s.sentinelControlName()
+	valid := []string{peer, control}
 	if host != "" && !oneOf(host, valid) {
-		return nil, fmt.Errorf("fleet_sentinel: unknown host %q — the sentinel publishes frieren and delphi (valid: frieren|delphi)", a.Host)
+		return nil, fmt.Errorf("fleet_sentinel: unknown host %q — the sentinel publishes %s and %s (valid: %s|%s)", a.Host, peer, control, peer, control)
 	}
 	hosts := map[string]any{}
-	if host == "" || host == "frieren" {
-		hosts["frieren"] = s.fetchSentinel("frieren", s.cfg.SentinelURL)
+	if host == "" || host == peer {
+		hosts[peer] = s.fetchSentinel(peer, s.cfg.SentinelURL)
 	}
-	if host == "" || host == "delphi" {
-		hosts["delphi"] = s.fetchSentinel("delphi", s.cfg.SentinelLocalURL)
+	if host == "" || host == control {
+		hosts[control] = s.fetchSentinel(control, s.cfg.SentinelLocalURL)
 	}
 	if a.DegradedOnly {
 		for k, v := range hosts {
@@ -336,6 +339,6 @@ func (s *Server) toolFleetSentinel(args json.RawMessage) (any, error) {
 			out["ok"] = false
 		}
 	}
-	out["how"] = "frieren sentinel over tailnet (FLEET_SENTINEL_URL) + delphi sentinel on loopback; fed by fleet-sentinel collectors; gatus = delphi :8181"
+	out["how"] = peer + " sentinel over tailnet (FLEET_SENTINEL_URL) + " + control + " sentinel on loopback (FLEET_SENTINEL_LOCAL_URL); gatus via FLEET_GATUS_URL"
 	return out, nil
 }

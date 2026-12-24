@@ -124,7 +124,7 @@ func (s *Server) toolTurnsGet(args json.RawMessage) (any, error) {
 	lower := strings.ToLower(id)
 	for _, e := range events {
 		m, _ := e.(map[string]any)
-		// A short prefix (like "03h6jh") can match several turns; the frame id
+		// A short prefix (like "03h6jh") can match sehost-dl turns; the frame id
 		// prefix is what the xs CLI accepts, so the first newest match wins.
 		if f, _ := m["_frame"].(string); strings.HasPrefix(strings.ToLower(f), lower) {
 			return map[string]any{"match": "frame", "event": e, "scanned": doc["scanned"], "operation": "GET /v1/events?limit=200 (prefix match)"}, nil

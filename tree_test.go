@@ -6,31 +6,31 @@ import (
 	"testing"
 )
 
-func treeSentinelFakes(t *testing.T) (frierenURL, delphiURL string) {
+func treeSentinelFakes(t *testing.T) (relayURL, controlURL string) {
 	t.Helper()
-	frieren := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	relay := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /sentinel/status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T11:59:00Z","host":"frieren","state":"degraded",
-			"reasons":["peer-stale:eisen:4.3h"],"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],
-			"jobs":{},"disk_pct":{},"psi":{},"queue":null,"peers":{"delphi":{"state":"ok","age_h":0.1},"eisen":{"state":"degraded","age_h":4.3}}}`))
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T11:59:00Z","host":"relay","state":"degraded",
+			"reasons":["peer-stale:host-a:4.3h"],"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],
+			"jobs":{},"disk_pct":{},"psi":{},"queue":null,"peers":{"control":{"state":"ok","age_h":0.1},"host-a":{"state":"degraded","age_h":4.3}}}`))
 		},
 	})
-	delphi := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	control := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T11:59:30Z","host":"delphi","state":"ok","reasons":[],
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T11:59:30Z","host":"control","state":"ok","reasons":[],
 			"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],"jobs":{},"peers":{}}`))
 		},
 	})
-	return frieren.srv.URL + "/sentinel/status.json", delphi.srv.URL + "/status.json"
+	return relay.srv.URL + "/sentinel/status.json", control.srv.URL + "/status.json"
 }
 
 func TestFleetTreeJoinsSourcesAndRedacts(t *testing.T) {
 	turns := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /v1/events": func(w http.ResponseWriter, r *http.Request) {
 			w.Write([]byte(`{"count":4,"scanned":4,"truncated":false,"events":[
- {"_frame":"f1","id":"u1","ts":"2026-12-24T11:55:00Z","source":"freebuff","subject":"nixconfig:a","action":"route|work token=SECRETSECRETSECRET","outcome":"in_progress","claims":["scripts/task"],"files_changed":[]},
- {"_frame":"f2","id":"u2","ts":"2026-12-24T11:40:00Z","source":"agy","subject":"nixconfig:b","action":"fix","outcome":"blocked: waiting","claims":["docs/"]},
- {"_frame":"f3","id":"u3","ts":"2026-12-24T11:00:00Z","source":"agy","subject":"nixconfig:c","action":"done","outcome":"done","claims":["docs/"]},
+ {"_frame":"f1","id":"u1","ts":"2026-12-24T11:55:00Z","source":"pane-a","subject":"nixconfig:a","action":"route|work token=SECRETSECRETSECRET","outcome":"in_progress","claims":["scripts/task"],"files_changed":[]},
+ {"_frame":"f2","id":"u2","ts":"2026-12-24T11:40:00Z","source":"pane-c","subject":"nixconfig:b","action":"fix","outcome":"blocked: waiting","claims":["docs/"]},
+ {"_frame":"f3","id":"u3","ts":"2026-12-24T11:00:00Z","source":"pane-c","subject":"nixconfig:c","action":"done","outcome":"done","claims":["docs/"]},
  {"_frame":"f4","id":"u4","ts":"2026-12-10T11:00:00Z","source":"luna","subject":"nixconfig:d","action":"old","outcome":"in_progress","claims":["hosts/"]}
 ]}`))
 		},
@@ -39,14 +39,14 @@ func TestFleetTreeJoinsSourcesAndRedacts(t *testing.T) {
 	_ = stub
 	s.invFixture = map[string]any{
 		"hosts": map[string]any{
-			"delphi":  map[string]any{"kind": "nixos", "status": "active", "role": "control", "arch": "aarch64-linux"},
-			"frieren": map[string]any{"kind": "nixos", "status": "active", "role": "media", "arch": "x86_64-linux"},
+			"control": map[string]any{"kind": "nixos", "status": "active", "role": "control", "arch": "aarch64-linux"},
+			"relay":   map[string]any{"kind": "nixos", "status": "active", "role": "media", "arch": "x86_64-linux"},
 		},
 		"panes": map[string]any{
-			"host": "delphi", "session": "agents",
+			"host": "control", "session": "agents",
 			"windows": []any{
-				map[string]any{"window": 1, "name": "freebuff", "agent": "freebuff", "host": "delphi"},
-				map[string]any{"window": 2, "name": "devin-local", "agent": "devin", "host": "delphi"},
+				map[string]any{"window": 1, "name": "pane-a", "agent": "pane-a", "host": "control"},
+				map[string]any{"window": 2, "name": "pane-b", "agent": "coder", "host": "control"},
 			},
 		},
 	}
@@ -68,33 +68,33 @@ func TestFleetTreeJoinsSourcesAndRedacts(t *testing.T) {
 		b := raw.(map[string]any)
 		byHost[str(b, "host")] = b
 	}
-	delphi := byHost["delphi"]
-	if delphi == nil {
-		t.Fatal("delphi branch missing")
+	control := byHost["control"]
+	if control == nil {
+		t.Fatal("control branch missing")
 	}
-	lanes := delphi["lanes"].([]any)
+	lanes := control["lanes"].([]any)
 	if len(lanes) != 2 {
-		t.Fatalf("delphi lanes = %d, want 2", len(lanes))
+		t.Fatalf("control lanes = %d, want 2", len(lanes))
 	}
 	live := false
 	for _, raw := range lanes {
 		l := raw.(map[string]any)
-		if str(l, "name") == "freebuff" && l["live"] == true {
+		if str(l, "name") == "pane-a" && l["live"] == true {
 			live = true
 		}
 	}
 	if !live {
-		t.Errorf("freebuff lane should be live: %v", lanes)
+		t.Errorf("pane-a lane should be live: %v", lanes)
 	}
-	work := delphi["work"].([]any)
+	work := control["work"].([]any)
 	if len(work) != 2 {
-		t.Fatalf("delphi work = %v, want 2 live unresolved", work)
+		t.Fatalf("control work = %v, want 2 live unresolved", work)
 	}
 	w0 := work[0].(map[string]any)
 	if str(w0, "subject") != "nixconfig:a" || str(w0, "outcome") != "in_progress" || str(w0, "host_basis") != "lane" {
 		t.Errorf("work row: %v", w0)
 	}
-	// agy is not a declared lane here, so its work falls back to the control host
+	// pane-c is not a declared lane here, so its work falls back to the control host
 	w1 := work[1].(map[string]any)
 	if str(w1, "subject") != "nixconfig:b" || str(w1, "host_basis") != "default" {
 		t.Errorf("fallback work attach: %v", w1)
@@ -103,24 +103,24 @@ func TestFleetTreeJoinsSourcesAndRedacts(t *testing.T) {
 	if out["counts"].(map[string]any)["stale_unresolved"].(float64) != 1 {
 		t.Errorf("stale count: %v", out["counts"])
 	}
-	// sentinel leaf: frieren self degraded, delphi self ok
-	fs := byHost["frieren"]["sentinel"].(map[string]any)
+	// sentinel leaf: relay self degraded, control self ok
+	fs := byHost["relay"]["sentinel"].(map[string]any)
 	if fs["self"].(map[string]any)["state"] != "degraded" {
-		t.Errorf("frieren sentinel: %v", fs)
+		t.Errorf("relay sentinel: %v", fs)
 	}
-	ds := delphi["sentinel"].(map[string]any)
+	ds := control["sentinel"].(map[string]any)
 	if ds["self"].(map[string]any)["state"] != "ok" {
-		t.Errorf("delphi sentinel: %v", ds)
+		t.Errorf("control sentinel: %v", ds)
 	}
 	if ds["peer"].(map[string]any)["state"] != "ok" {
-		t.Errorf("delphi peer view: %v", ds)
+		t.Errorf("control peer view: %v", ds)
 	}
 	// deep detail is off at depth 2
 	if _, ok := w0["action"]; ok {
 		t.Errorf("depth 2 must not include action detail: %v", w0)
 	}
 	// secrets never echoed: token shape in the depth-3 turn action is redacted
-	out3, isErr3, msg3 := callTool(t, s, "fleet_tree", map[string]any{"depth": 3, "hosts": "delphi"})
+	out3, isErr3, msg3 := callTool(t, s, "fleet_tree", map[string]any{"depth": 3, "hosts": "control"})
 	if isErr3 {
 		t.Fatalf("fleet_tree depth 3: %s", msg3)
 	}
@@ -136,7 +136,7 @@ func TestFleetTreeJoinsSourcesAndRedacts(t *testing.T) {
 
 func TestFleetTreeDepthAndLimit(t *testing.T) {
 	s, _ := newDirectorServer(t, "")
-	s.invFixture["hosts"].(map[string]any)["frieren"] = map[string]any{"kind": "nixos", "status": "active"}
+	s.invFixture["hosts"].(map[string]any)["relay"] = map[string]any{"kind": "nixos", "status": "active"}
 	s.cfg.SentinelURL, s.cfg.SentinelLocalURL = treeSentinelFakes(t)
 	out, isErr, msg := callTool(t, s, "fleet_tree", map[string]any{"depth": 1, "limit": 1})
 	if isErr {
@@ -160,7 +160,7 @@ func TestFleetTreeDepthAndLimit(t *testing.T) {
 		t.Errorf("depth 1 still counts lanes: %v", b["counts"])
 	}
 	// depth 3 includes the leaf detail
-	out3, _, _ := callTool(t, s, "fleet_tree", map[string]any{"depth": 3, "hosts": "delphi"})
+	out3, _, _ := callTool(t, s, "fleet_tree", map[string]any{"depth": 3, "hosts": "control"})
 	b3 := out3["branches"].([]any)
 	if len(b3) != 1 {
 		t.Fatalf("host filter: %v", b3)
@@ -173,7 +173,7 @@ func TestFleetTreeDepthAndLimit(t *testing.T) {
 func TestFleetTreeDegradesWithoutTurnSource(t *testing.T) {
 	s, _ := newDirectorServer(t, "http://127.0.0.1:1")
 	s.cfg.SentinelURL, s.cfg.SentinelLocalURL = treeSentinelFakes(t)
-	out, isErr, msg := callTool(t, s, "fleet_tree", map[string]any{"hosts": "delphi"})
+	out, isErr, msg := callTool(t, s, "fleet_tree", map[string]any{"hosts": "control"})
 	if isErr {
 		t.Fatalf("fleet_tree must answer with turns down: %s", msg)
 	}

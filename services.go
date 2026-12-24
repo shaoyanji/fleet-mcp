@@ -73,8 +73,11 @@ func (s *Server) toolFleetServices(args json.RawMessage) (any, error) {
 			tsHost = hn
 		}
 		domain := str(net, "tailnet_domain")
+		if domain == "" && s.cfg != nil {
+			domain = s.cfg.TailnetDomain
+		}
 		if domain == "" {
-			domain = "cloudforest-kardashev.ts.net"
+			domain = "tailnet.example"
 		}
 		for _, sf := range listOf(sw, "services") {
 			sv, _ := sf.(map[string]any)
@@ -155,7 +158,7 @@ func (s *Server) toolFleetServices(args json.RawMessage) (any, error) {
 				}
 				r["health"] = verdict
 			}
-			health["note"] = "health joins delphi Gatus endpoints by group + normalised name; no_probe = gatus does not watch this entry"
+			health["note"] = "health joins Gatus endpoints by group + normalised name; no_probe = gatus does not watch this entry"
 		} else {
 			for _, r := range rows {
 				r["health"] = "unknown"

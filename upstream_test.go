@@ -49,7 +49,7 @@ func jsonOK(w http.ResponseWriter, v any) {
 func serverWith(t *testing.T, atlas, appflow, appflowAPI, jobs, turns string) *Server {
 	t.Helper()
 	return &Server{cfg: &Config{
-		Token: "s3cret-token", AllowTailnet: true, RepoDir: t.TempDir(), HostName: "delphi",
+		Token: "s3cret-token", AllowTailnet: true, RepoDir: t.TempDir(), HostName: "control",
 		MailAtlasURL: atlas, AppflowURL: appflow, AppflowAPIURL: appflowAPI, JobsURL: jobs, AgentTurnsURL: turns,
 		AppflowBearer: "board-bearer", AgentTurnsToken: "turns-token",
 		AgentAuditLog: filepath.Join(t.TempDir(), "agent-audit.jsonl"),
@@ -265,11 +265,11 @@ func TestAppflowIdValidationAndBearer(t *testing.T) {
 	if len(board.hits) != 0 {
 		t.Errorf("bad ids reached the upstream: %v", board.hits)
 	}
-	out, isErr, msg := callTool(t, s, "appflow_application", map[string]any{"id": "tipico-site-reliability-engineer-m-f-x"})
+	out, isErr, msg := callTool(t, s, "appflow_application", map[string]any{"id": "example-role-slug"})
 	if isErr {
 		t.Fatalf("get: %s", msg)
 	}
-	if out["id"] != "tipico-site-reliability-engineer-m-f-x" {
+	if out["id"] != "example-role-slug" {
 		t.Errorf("id echoed: %v", out["id"])
 	}
 	// dry run must not call; real update must carry the board bearer

@@ -20,17 +20,13 @@ var macRe = regexp.MustCompile(`^[0-9a-f]{2}(:[0-9a-f]{2}){5}$`)
 // the defaults point at safety: dry_run defaults to TRUE in both tools, the
 // target must exist in the compiled inventory with a MAC (wake) and a policy
 // that is not "deny", and the actual bytes leave through a locked-down relay
-// on frieren (an ssh forced-command helper with a strict host allowlist) —
-// delphi has no L2 on 192.168.3.0/24 and never gets a general shell on frieren.
-
-var deniedPowerHosts = map[string]string{
-	"delphi":  "self: fleet-mcp runs here — a shutdown takes the MCP server and every local upstream down with it",
-	"frieren": "the LAN DNS resolver, NAS and backup controller; shutting it down removes the power relay itself",
-}
+// host (an ssh forced-command helper with a strict host allowlist). The
+// control and relay hosts, the extra deny list, status=preserved and
+// power_policy=deny are ALWAYS denied; force cannot override them.
 
 const relayUnavailable = "power relay unavailable"
 
-// relay runs one command on the frieren power relay. Tests replace it.
+// relay runs one command on the relay host's forced-command helper. Tests replace it.
 type relayFunc func(ctx context.Context, cmd, host string) (string, error)
 
 func (s *Server) powerRelay(ctx context.Context, cmd, host string) (string, error) {
@@ -119,13 +115,27 @@ func (s *Server) powerTarget(host string) (map[string]any, error) {
 }
 
 // powerPolicy is the effective policy: inventory network.power_policy, with
-// the hard denials (self, frieren, preserved) always applied on top.
-func powerPolicy(host string, h map[string]any, self string) (policy, reason string) {
-	if r, no := deniedPowerHosts[host]; no {
-		return "deny", r
+// the hard denials (control host self, relay host, FLEET_DENY_SHUTDOWN_HOSTS,
+// status=preserved) always applied on top.
+func (s *Server) powerPolicy(host string, h map[string]any) (policy, reason string) {
+	self := ""
+	relay := ""
+	deny := []string{}
+	if s.cfg != nil {
+		self = strings.ToLower(strings.TrimSpace(s.cfg.HostName))
+		relay = strings.ToLower(strings.TrimSpace(s.cfg.RelayHost))
+		deny = s.cfg.DenyShutdownHosts
 	}
-	if host == self {
-		return "deny", "self: fleet-mcp runs on " + self
+	if self != "" && host == self {
+		return "deny", "self: fleet-mcp runs on " + self + " — a shutdown takes the server and every local upstream down with it"
+	}
+	if relay != "" && host == relay {
+		return "deny", "the power relay host: shutting it down removes the relay itself"
+	}
+	for _, d := range deny {
+		if strings.ToLower(strings.TrimSpace(d)) == host {
+			return "deny", "policy deny list (FLEET_DENY_SHUTDOWN_HOSTS)"
+		}
 	}
 	if str(h, "status") == "preserved" {
 		return "deny", "inventory status=preserved: a host kept asleep by design is never powered"
@@ -151,7 +161,7 @@ func (s *Server) wakeableHosts() []string {
 		if !macRe.MatchString(strings.ToLower(strings.TrimSpace(str(mapOf(hm, "network"), "mac")))) {
 			continue
 		}
-		if p, _ := powerPolicy(n, hm, s.cfg.HostName); p == "deny" {
+		if p, _ := s.powerPolicy(n, hm); p == "deny" {
 			continue
 		}
 		out = append(out, n)
@@ -209,10 +219,10 @@ func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 	}
 	net := mapOf(h, "network")
 	mac := strings.ToLower(strings.TrimSpace(str(net, "mac")))
-	policy, reason := powerPolicy(host, h, s.cfg.HostName)
+	policy, reason := s.powerPolicy(host, h)
 	res := map[string]any{
 		"target": host, "dry_run": dryRun, "mac": mac, "lan_ip": str(net, "lan_ip"),
-		"policy": policy, "relay": "frieren",
+		"policy": policy, "relay": s.relayName(),
 	}
 	if policy == "deny" {
 		res["would_refuse"] = true
@@ -272,7 +282,7 @@ func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 	if dryRun {
 		res["ok"] = true
 		res["would_refuse"] = false
-		res["would_run"] = "ssh frieren relay: wake " + host + " (magic packet from the LAN)"
+		res["would_run"] = "ssh " + s.relayName() + " relay: wake " + host + " (magic packet from the LAN)"
 		return res, nil
 	}
 	if !s.cfg.PowerEnabled {
@@ -340,10 +350,10 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("fleet_shutdown: %w", err)
 	}
-	policy, reason := powerPolicy(host, h, s.cfg.HostName)
+	policy, reason := s.powerPolicy(host, h)
 	res := map[string]any{
 		"target": host, "dry_run": dryRun, "policy": policy, "force": a.Force,
-		"relay": "frieren", "command": "shutdown " + host,
+		"relay": s.relayName(), "command": "shutdown " + host,
 	}
 	if policy == "deny" {
 		res["would_refuse"] = true
@@ -371,7 +381,7 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 		}
 	}
 	// active-work guards: asked of the relay, because only the LAN side can see
-	// eisen's sessions and frieren's restic units.
+	// host-a's sessions and relay's restic units.
 	guards := []string{}
 	guardsChecked := false
 	guardsErr := ""
@@ -453,7 +463,7 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 	if dryRun {
 		res["ok"] = true
 		res["would_refuse"] = false
-		res["would_run"] = "ssh frieren relay: shutdown " + host
+		res["would_run"] = "ssh " + s.relayName() + " relay: shutdown " + host
 		return res, nil
 	}
 	out, rerr := s.relayCall(ctx, "shutdown", host)

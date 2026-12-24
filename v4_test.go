@@ -16,23 +16,23 @@ import (
 
 func fixtureInventory() map[string]any {
 	return map[string]any{"hosts": map[string]any{
-		"eisen": map[string]any{
-			"kind": "nixos", "status": "active", "hostname": "eisen",
-			"network": map[string]any{"mac": "00:e0:22:1c:bb:ed", "lan_ip": "192.168.3.30", "tailscale": true, "power_policy": "allow"},
+		"host-a": map[string]any{
+			"kind": "nixos", "status": "active", "hostname": "host-a",
+			"network": map[string]any{"mac": "00:e0:22:1c:bb:ed", "lan_ip": "192.0.2.30", "tailscale": true, "power_policy": "allow"},
 		},
-		"burgernas": map[string]any{
-			"kind": "nixos", "status": "active", "hostname": "burgernas",
-			"network": map[string]any{"mac": "90:09:d0:06:c1:ee", "lan_ip": "192.168.3.92", "tailscale": true},
+		"host-b": map[string]any{
+			"kind": "nixos", "status": "active", "hostname": "host-b",
+			"network": map[string]any{"mac": "90:09:d0:06:c1:ee", "lan_ip": "192.0.2.92", "tailscale": true},
 		},
 		"norelay": map[string]any{
 			"kind": "nixos", "status": "active",
-			"network": map[string]any{"lan_ip": "192.168.3.55", "tailscale": false},
+			"network": map[string]any{"lan_ip": "192.0.2.55", "tailscale": false},
 		},
-		"delphi": map[string]any{
+		"control": map[string]any{
 			"kind": "nixos", "status": "active",
 			"network": map[string]any{"mac": "aa:bb:cc:dd:ee:ff", "tailscale": true},
 		},
-		"frieren": map[string]any{
+		"relay": map[string]any{
 			"kind": "nixos", "status": "active",
 			"network": map[string]any{"mac": "aa:bb:cc:dd:ee:01", "tailscale": true, "power_policy": "deny"},
 		},
@@ -48,7 +48,7 @@ func powerServer(t *testing.T) *Server {
 	s := serverWith(t, "", "", "", "", "")
 	s.invFixture = fixtureInventory()
 	s.cfg.PowerAuditLog = filepath.Join(t.TempDir(), "power-audit.jsonl")
-	s.cfg.RelayTarget = "devji@relay"
+	s.cfg.RelayTarget = "operator@relay"
 	s.cfg.RelayKey = filepath.Join(t.TempDir(), "key")
 	s.cfg.RelayKnownHosts = filepath.Join(t.TempDir(), "kh")
 	return s
@@ -92,29 +92,29 @@ func TestToolsV4Registered(t *testing.T) {
 // ---- sentinel -------------------------------------------------------------
 
 func TestSentinelPreservesNullAndEmpty(t *testing.T) {
-	frieren := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	relay := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /sentinel/status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:33:49Z","host":"frieren","state":"degraded",
-			"reasons":["peer-stale:eisen:4.3h"],"unit_observer":"none","failed_units":null,"bad_setting_units":null,
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:33:49Z","host":"relay","state":"degraded",
+			"reasons":["peer-stale:host-a:4.3h"],"unit_observer":"none","failed_units":null,"bad_setting_units":null,
 			"jobs":{"x.service":"success"},"disk_pct":{"root":66},"psi":{"io":26.68},"queue":null,
-			"peers":{"eisen":{"state":"ok","age_h":4.3},"stark":{"state":"degraded","age_h":9.5}}}`))
+			"peers":{"host-a":{"state":"ok","age_h":4.3},"host-g":{"state":"degraded","age_h":9.5}}}`))
 		},
 	})
-	delphi := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	control := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:30:12Z","host":"delphi","state":"ok","reasons":[],
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:30:12Z","host":"control","state":"ok","reasons":[],
 			"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],"jobs":{},"peers":{}}`))
 		},
 	})
 	gatus := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /api/v1/endpoints/statuses": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`[{"name":"delphi nginx","group":"delphi","key":"k1","results":[{"status":200,"success":true,"duration":280000,"timestamp":"2026-12-24T00:55:43+01:00"}]},
-			{"name":"frieren immich","group":"frieren","key":"k2","results":[{"status":502,"success":false,"duration":300000000,"timestamp":"2026-12-24T00:55:43+01:00"}]}]`))
+			w.Write([]byte(`[{"name":"control nginx","group":"control","key":"k1","results":[{"status":200,"success":true,"duration":280000,"timestamp":"2026-12-24T00:55:43+01:00"}]},
+			{"name":"relay immich","group":"relay","key":"k2","results":[{"status":502,"success":false,"duration":300000000,"timestamp":"2026-12-24T00:55:43+01:00"}]}]`))
 		},
 	})
 	s := serverWith(t, "", "", "", "", "")
-	s.cfg.SentinelURL = frieren.srv.URL + "/sentinel/status.json"
-	s.cfg.SentinelLocalURL = delphi.srv.URL + "/status.json"
+	s.cfg.SentinelURL = relay.srv.URL + "/sentinel/status.json"
+	s.cfg.SentinelLocalURL = control.srv.URL + "/status.json"
 	s.cfg.GatusURL = gatus.srv.URL
 
 	out, isErr, msg := callTool(t, s, "fleet_sentinel", map[string]any{})
@@ -124,24 +124,24 @@ func TestSentinelPreservesNullAndEmpty(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	js := string(raw)
 	if !strings.Contains(js, `"failed_units":null`) {
-		t.Errorf("frieren failed_units null was coerced: %s", truncateStr(js, 400))
+		t.Errorf("relay failed_units null was coerced: %s", truncateStr(js, 400))
 	}
 	if !strings.Contains(js, `"failed_units":[]`) {
-		t.Errorf("delphi failed_units [] lost")
+		t.Errorf("control failed_units [] lost")
 	}
 	hosts := out["hosts"].(map[string]any)
-	fh := hosts["frieren"].(map[string]any)
+	fh := hosts["relay"].(map[string]any)
 	if fh["observable"] != false || fh["unit_observer"] != "none" {
 		t.Errorf("observable flag: %v %v", fh["observable"], fh["unit_observer"])
 	}
 	peers := fh["peers"].(map[string]any)
-	eisen := peers["eisen"].(map[string]any)
-	if eisen["stale"] != true || eisen["over_budget"] != true {
-		t.Errorf("stale flag: %v", eisen)
+	hostA := peers["host-a"].(map[string]any)
+	if hostA["stale"] != true || hostA["over_budget"] != true {
+		t.Errorf("stale flag: %v", hostA)
 	}
-	stark := peers["stark"].(map[string]any)
-	if stark["budget_h"].(float64) != 1.0 {
-		t.Errorf("budget_h default: %v", stark["budget_h"])
+	hostG := peers["host-g"].(map[string]any)
+	if hostG["budget_h"].(float64) != 1.0 {
+		t.Errorf("budget_h default: %v", hostG["budget_h"])
 	}
 	g := out["gatus"].(map[string]any)
 	if g["failing_count"].(float64) != 1 || g["endpoints"].(float64) != 2 {
@@ -151,27 +151,27 @@ func TestSentinelPreservesNullAndEmpty(t *testing.T) {
 		t.Errorf("ok/degraded: %v %v", out["ok"], out["degraded"])
 	}
 	// host filter narrows gatus failing to that group
-	out2, isErr, msg := callTool(t, s, "fleet_sentinel", map[string]any{"host": "delphi", "include_gatus": true})
+	out2, isErr, msg := callTool(t, s, "fleet_sentinel", map[string]any{"host": "control", "include_gatus": true})
 	if isErr {
 		t.Fatalf("fleet_sentinel host: %s", msg)
 	}
 	if len(out2["hosts"].(map[string]any)) != 1 {
 		t.Errorf("host filter leaked hosts: %v", out2["hosts"])
 	}
-	if _, isErr, _ := callTool(t, s, "fleet_sentinel", map[string]any{"host": "eisen"}); !isErr {
+	if _, isErr, _ := callTool(t, s, "fleet_sentinel", map[string]any{"host": "host-a"}); !isErr {
 		t.Errorf("unknown sentinel host must be refused")
 	}
 }
 
 func TestPeerBudgetFromRepo(t *testing.T) {
 	dir := t.TempDir()
-	_ = os.MkdirAll(filepath.Join(dir, "hosts", "frieren"), 0o755)
-	_ = os.WriteFile(filepath.Join(dir, "hosts", "frieren", "configuration.nix"),
-		[]byte(`peerMaxAgeHoursByHost = {stark = 48.0; eisen = 12.0;};`), 0o644)
+	_ = os.MkdirAll(filepath.Join(dir, "hosts", "relay"), 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "hosts", "relay", "configuration.nix"),
+		[]byte(`peerMaxAgeHoursByHost = {host-g = 48.0; host-a = 12.0;};`), 0o644)
 	s := testServer(t)
 	s.cfg.RepoDir = dir
 	b, def := s.peerBudgets()
-	if def != 1.0 || b["stark"] != 48.0 || b["eisen"] != 12.0 {
+	if def != 1.0 || b["host-g"] != 48.0 || b["host-a"] != 12.0 {
 		t.Errorf("budgets: %v %v", b, def)
 	}
 }
@@ -181,17 +181,17 @@ func TestPeerBudgetFromRepo(t *testing.T) {
 func TestFleetServicesJoinsInventoryAndGatus(t *testing.T) {
 	gatus := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /api/v1/endpoints/statuses": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`[{"name":"frieren harmonia","group":"frieren","key":"a","results":[{"status":200,"success":true,"duration":1}]},
-			{"name":"frieren jellyfin","group":"frieren","key":"b","results":[{"status":503,"success":false,"duration":1}]}]`))
+			w.Write([]byte(`[{"name":"relay harmonia","group":"relay","key":"a","results":[{"status":200,"success":true,"duration":1}]},
+			{"name":"relay jellyfin","group":"relay","key":"b","results":[{"status":503,"success":false,"duration":1}]}]`))
 		},
 	})
 	s := serverWith(t, "", "", "", "", "")
 	s.cfg.GatusURL = gatus.srv.URL
 	s.invFixture = map[string]any{"hosts": map[string]any{
-		"frieren": map[string]any{
-			"hostname": "frieren", "status": "active",
+		"relay": map[string]any{
+			"hostname": "relay", "status": "active",
 			"network": map[string]any{
-				"tailscale_hostname": "frieren", "tailnet_domain": "cloudforest-kardashev.ts.net",
+				"tailscale_hostname": "relay", "tailnet_domain": "tailnet.example",
 				"links": []any{map[string]any{"label": "Task control", "port": 8451, "note": "the Taskfile as a page"}},
 			},
 			"software": map[string]any{"services": []any{
@@ -201,7 +201,7 @@ func TestFleetServicesJoinsInventoryAndGatus(t *testing.T) {
 			}},
 		},
 	}}
-	out, isErr, msg := callTool(t, s, "fleet_services", map[string]any{"host": "frieren", "with_health": true})
+	out, isErr, msg := callTool(t, s, "fleet_services", map[string]any{"host": "relay", "with_health": true})
 	if isErr {
 		t.Fatalf("fleet_services: %s", msg)
 	}
@@ -219,7 +219,7 @@ func TestFleetServicesJoinsInventoryAndGatus(t *testing.T) {
 	if health["harmonia"] != "ok" || health["jellyfin"] != "failing" || health["immich"] != "no_probe" {
 		t.Errorf("health join: %v", health)
 	}
-	if !strings.HasPrefix(urls["Task control"], "https://frieren.cloudforest-kardashev.ts.net:8451") {
+	if !strings.HasPrefix(urls["Task control"], "https://relay.tailnet.example:8451") {
 		t.Errorf("link url: %q", urls["Task control"])
 	}
 	// filters
@@ -282,7 +282,7 @@ tasks:
 	mk("modules/secrets/apikeys.yaml", "MY_KEY: ENC[AGE]\nsops:\n    version: 3.9.4\n")
 	mk("modules/secrets.yaml", "sops:\n  version: 3.9.4\n")
 	mk("modules/foo.yaml", "FOO: ENC[AGE]\nsops:\n  version: 3.9.4\n")
-	mk("docs/plain.md", "# hello\ndelphi is the fleet host\n")
+	mk("docs/plain.md", "# hello\ncontrol is the fleet host\n")
 	mk("docs/other.md", "nothing here about hosts\n")
 	return dir
 }
@@ -368,7 +368,7 @@ func TestNixconfigReadConfinesAndRefusesSecrets(t *testing.T) {
 	if lbl, _, _ := callTool(t, s, "nixconfig_read", map[string]any{"mode": "list", "path": "modules/secrets"}); !lbl_(lbl) {
 		t.Errorf("listing modules/secrets must be refused")
 	}
-	sr, isErr, msg := callTool(t, s, "nixconfig_read", map[string]any{"mode": "search", "query": "delphi"})
+	sr, isErr, msg := callTool(t, s, "nixconfig_read", map[string]any{"mode": "search", "query": "control"})
 	if isErr {
 		t.Fatalf("search: %s", msg)
 	}
@@ -466,11 +466,11 @@ func TestNixconfigCheckAllowlistAndRefusals(t *testing.T) {
 	if _, isErr, msg := callTool(t, s, "nixconfig_check", map[string]any{"target": "host", "host": "oldbox"}); !isErr || !strings.Contains(msg, "preserved") {
 		t.Errorf("preserved host must be refused: %v %s", isErr, msg)
 	}
-	h, isErr, msg := callTool(t, s, "nixconfig_check", map[string]any{"target": "host", "host": "eisen"})
+	h, isErr, msg := callTool(t, s, "nixconfig_check", map[string]any{"target": "host", "host": "host-a"})
 	if isErr {
 		t.Fatalf("host gate: %s", msg)
 	}
-	if h["mode"] != "eval" || h["host"] != "eisen" || !strings.Contains(str(h, "stdout_tail"), "HOST=eisen") || !strings.Contains(str(h, "stdout_tail"), "MODE=eval") {
+	if h["mode"] != "eval" || h["host"] != "host-a" || !strings.Contains(str(h, "stdout_tail"), "HOST=host-a") || !strings.Contains(str(h, "stdout_tail"), "MODE=eval") {
 		t.Errorf("host gate argv: %v", h)
 	}
 	if _, isErr, _ := callTool(t, s, "nixconfig_check", map[string]any{"target": "host"}); !isErr {
@@ -511,13 +511,13 @@ func TestNixconfigCheckFailurePassesThroughExitCode(t *testing.T) {
 
 func TestFleetWakeValidationAndAlreadyOnline(t *testing.T) {
 	s := powerServer(t)
-	s.probe = func(host string) (bool, string) { return host == "eisen", "100.119.172.99" }
+	s.probe = func(host string) (bool, string) { return host == "host-a", "100.119.172.99" }
 	// unknown host refuses with the wakeable list
-	if _, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "ghost"}); !isErr || !strings.Contains(msg, "eisen") {
+	if _, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "ghost"}); !isErr || !strings.Contains(msg, "host-a") {
 		t.Errorf("unknown host: %v %s", isErr, msg)
 	}
 	// already online: no packet
-	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen"})
+	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("wake: %s", msg)
 	}
@@ -535,10 +535,10 @@ func TestFleetWakeValidationAndAlreadyOnline(t *testing.T) {
 	if _, isErr, _ := callTool(t, s, "fleet_wake", map[string]any{"host": "norelay", "dry_run": false}); !isErr {
 		t.Errorf("execute without mac must error")
 	}
-	// policy deny (frieren)
-	out3, _, _ := callTool(t, s, "fleet_wake", map[string]any{"host": "frieren"})
+	// policy deny (relay)
+	out3, _, _ := callTool(t, s, "fleet_wake", map[string]any{"host": "relay"})
 	if out3["would_refuse"] != true || !strings.Contains(str(out3, "reason"), "policy_deny") {
-		t.Errorf("frieren wake: %v", out3)
+		t.Errorf("relay wake: %v", out3)
 	}
 }
 
@@ -552,7 +552,7 @@ func TestFleetWakeExecuteStubbedRelay(t *testing.T) {
 		return `{"ok":true,"sent":4}`, nil
 	}
 	// disabled: execute refuses cleanly
-	if _, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "dry_run": false}); !isErr || !strings.Contains(msg, "FLEET_POWER_ENABLED") {
+	if _, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "dry_run": false}); !isErr || !strings.Contains(msg, "FLEET_POWER_ENABLED") {
 		t.Errorf("disabled execution: %v %s", isErr, msg)
 	}
 	if len(calls) != 0 {
@@ -560,21 +560,21 @@ func TestFleetWakeExecuteStubbedRelay(t *testing.T) {
 	}
 	s.cfg.PowerEnabled = true
 	// enabled: packet sent, wait times out (probe stays offline)
-	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "dry_run": false, "wait_seconds": 1})
+	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "dry_run": false, "wait_seconds": 1})
 	if isErr {
 		t.Fatalf("wake execute: %s", msg)
 	}
 	if out["packet_sent"] != true || out["status"] != "timeout_no_link" {
 		t.Errorf("wake execute: %v", out)
 	}
-	if len(calls) != 1 || calls[0] != "wake eisen" {
+	if len(calls) != 1 || calls[0] != "wake host-a" {
 		t.Errorf("relay calls: %v", calls)
 	}
 	// now the host answers: awake
 	online = false
 	s.probe = func(host string) (bool, string) { return online, "" }
 	online = true
-	out2, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "dry_run": false, "wait_seconds": 5})
+	out2, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "dry_run": false, "wait_seconds": 5})
 	if isErr {
 		t.Fatalf("wake awake: %s", msg)
 	}
@@ -587,7 +587,7 @@ func TestFleetWakeExecuteStubbedRelay(t *testing.T) {
 
 func TestFleetShutdownPolicyDeny(t *testing.T) {
 	s := powerServer(t)
-	for _, host := range []string{"delphi", "frieren", "oldbox"} {
+	for _, host := range []string{"control", "relay", "oldbox"} {
 		out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": host})
 		if isErr {
 			t.Fatalf("dry run %s: %s", host, msg)
@@ -608,12 +608,12 @@ func TestFleetShutdownConfirmGuardsAndDryRun(t *testing.T) {
 	s.relay = func(ctx context.Context, cmd, host string) (string, error) {
 		calls = append(calls, cmd+" "+host)
 		if cmd == "guards" {
-			return `{"active_guards":["steam-session:2","sunshine.service"]}`, nil
+			return `{"active_guards":["interactive-session:2","desktop.service"]}`, nil
 		}
 		return `{"ok":true}`, nil
 	}
 	// dry run checks guards but issues nothing
-	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen"})
+	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("dry run: %s", msg)
 	}
@@ -629,19 +629,19 @@ func TestFleetShutdownConfirmGuardsAndDryRun(t *testing.T) {
 		}
 	}
 	// execute: needs confirm == host
-	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "dry_run": false, "confirm": "nope"}); !isErr || !strings.Contains(msg, "confirm") {
+	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "dry_run": false, "confirm": "nope"}); !isErr || !strings.Contains(msg, "confirm") {
 		t.Errorf("confirm mismatch must refuse: %v %s", isErr, msg)
 	}
 	// force overrides guards (but still needs FLEET_POWER_ENABLED)
 	s.cfg.PowerEnabled = false
-	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "dry_run": false, "confirm": "eisen", "force": true}); !isErr || !strings.Contains(msg, "FLEET_POWER_ENABLED") {
+	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "dry_run": false, "confirm": "host-a", "force": true}); !isErr || !strings.Contains(msg, "FLEET_POWER_ENABLED") {
 		t.Errorf("disabled execution: %v %s", isErr, msg)
 	}
 	s.cfg.PowerEnabled = true
 	s.probe = func(host string) (bool, string) { return false, "" }
 	// with the host going offline after the shutdown call the status is offline
 	s.probe = func(host string) (bool, string) { return false, "" }
-	out2, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "dry_run": false, "confirm": "eisen"})
+	out2, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "dry_run": false, "confirm": "host-a"})
 	if isErr {
 		// already offline is the honest answer here
 		if !strings.Contains(msg, "already offline") {
@@ -668,14 +668,14 @@ func TestFleetShutdownGuardsUnavailableFailsClosed(t *testing.T) {
 	s.relay = func(ctx context.Context, cmd, host string) (string, error) {
 		return "", errString("power relay unavailable: no route")
 	}
-	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen"})
+	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("dry run must still answer: %s", msg)
 	}
 	if out["guards_checked"] != false || out["would_refuse"] != true || !strings.Contains(str(out, "reason"), "guards_unavailable") {
 		t.Errorf("fail-closed: %v", out)
 	}
-	if _, isErr, _ := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "dry_run": false, "confirm": "eisen"}); !isErr {
+	if _, isErr, _ := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "dry_run": false, "confirm": "host-a"}); !isErr {
 		t.Errorf("execute with guards unavailable must refuse")
 	}
 	_ = sync.Mutex{}

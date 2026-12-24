@@ -10,23 +10,23 @@ func v4Tools(s *Server) []tool {
 	return []tool{
 		{
 			Name: "fleet_sentinel",
-			Desc: "Live fleet sentinel state: frieren's /sentinel/status.json over the tailnet and delphi's own copy on " +
-				"loopback, plus delphi Gatus probe results when include_gatus=true (default). Per host: state, reasons, " +
+			Desc: "Live fleet sentinel state: relay's /sentinel/status.json over the tailnet and control's own copy on " +
+				"loopback, plus control Gatus probe results when include_gatus=true (default). Per host: state, reasons, " +
 				"unit_observer, failed_units (null = unit state UNOBSERVABLE, [] = looked and found none — the two are " +
-				"never conflated), jobs, disk_pct, psi, queue, and peers with age_h vs budget_h (budget from frieren's " +
-				"peerMaxAgeHoursByHost, default 1.0 h). host=frieren|delphi narrows to one source; degraded_only=true " +
+				"never conflated), jobs, disk_pct, psi, queue, and peers with age_h vs budget_h (budget from relay's " +
+				"peerMaxAgeHoursByHost, default 1.0 h). host=relay|control narrows to one source; degraded_only=true " +
 				"keeps only hosts that are not ok. Read-only.",
 			Schema: obj(map[string]any{
-				"host":          pStr("Only this sentinel source: frieren or delphi (optional)."),
+				"host":          pStr("Only this sentinel source: relay or control (optional)."),
 				"degraded_only": pBool("Only return hosts whose state is not ok (default false)."),
-				"include_gatus": pBool("Also read delphi Gatus /api/v1/endpoints/statuses (default true)."),
+				"include_gatus": pBool("Also read control Gatus /api/v1/endpoints/statuses (default true)."),
 			}),
 			Run: s.toolFleetSentinel,
 		},
 		{
 			Name: "fleet_services",
 			Desc: "The compiled service inventory: software.services and network.links from inventory.toml (host, source " +
-				"service|link, name, port, scheme, path, note, url). with_health=true joins delphi Gatus probe state by " +
+				"service|link, name, port, scheme, path, note, url). with_health=true joins control Gatus probe state by " +
 				"group + normalised name (health ok|failing|no_probe|unknown). Filters: host, port, query (substring). Read-only.",
 			Schema: obj(map[string]any{
 				"host":        pStr("Only this host (inventory name)."),
@@ -84,7 +84,7 @@ func v4Tools(s *Server) []tool {
 		{
 			Name: "nixconfig_kg",
 			Desc: "Query the repo knowledge graph through scripts/task/kg-query.sh under a single-flight lock (a cold stats " +
-				"read is ~6 s of evaluation on delphi's 2 OCPU; a second concurrent call is refused, not queued). mode=" +
+				"read is ~6 s of evaluation on control's a small CPU budget; a second concurrent call is refused, not queued). mode=" +
 				"stats (counts + top out-degree; limit = top N) | host (docs and skills that mention host:<target>) | " +
 				"module (who imports module:<target>) | blast (reverse closure of a prefixed id: host:, module:, doc:, " +
 				"skill:, tag:; bare names are treated as host:) | node (a prefixed id: inbound closure plus, for a host, " +
@@ -98,7 +98,7 @@ func v4Tools(s *Server) []tool {
 		},
 		{
 			Name: "nixconfig_check",
-			Desc: "Run ONE allowlisted read-only gate on delphi, bounded: single-flight (a second concurrent gate is refused, " +
+			Desc: "Run ONE allowlisted read-only gate on control, bounded: single-flight (a second concurrent gate is refused, " +
 				"not queued), under scripts/task/oom-guard.sh with NIX_CONFIG=max-jobs = 0, output capped to an 8 KiB tail. " +
 				"target is an allowlisted leaf gate (sops:drift, inventory:compiled, registry:compiled, tasks, policies, " +
 				"notes, nix:lint, prose (alias docs:budget), flake:transitive, closure:budget, sentinel:ledger, ports, " +
@@ -114,16 +114,16 @@ func v4Tools(s *Server) []tool {
 		},
 		{
 			Name: "fleet_wake",
-			Desc: "Wake one LAN host with a magic packet through the frieren power relay (delphi has no L2 on 192.168.3.0/24). " +
+			Desc: "Wake one LAN host with a magic packet through the relay power relay (control has no L2 on 192.0.2.0/24). " +
 				"VALIDATES: host must exist in inventory.toml with a valid network.mac and power_policy != deny; unknown " +
 				"hosts are refused with the wakeable list. dry_run defaults to TRUE: it reports would_refuse, reason, mac, " +
 				"command and never sends a packet. If the host is already online on the tailnet it returns already_online=true, " +
-				"packet_sent=false. dry_run=false needs FLEET_POWER_ENABLED=true on delphi. wait_seconds 0-120 polls " +
+				"packet_sent=false. dry_run=false needs FLEET_POWER_ENABLED=true on control. wait_seconds 0-120 polls " +
 				"tailnet reachability every 5 s and reports reachable_after_sec and status awake|timeout_no_link. " +
 				"An active host:<host> lease held by another holder refuses (force=true overrides, audited). " +
 				"Mutating: pass dry_run=false to actually wake.",
 			Schema: obj(map[string]any{
-				"host":         pStr("Inventory host name, e.g. eisen."),
+				"host":         pStr("Inventory host name, e.g. host-a."),
 				"dry_run":      pBool("Validate only (default true). false sends the magic packet."),
 				"wait_seconds": pInt("Poll for reachability up to this many seconds, 0-120 (default 0)."),
 				"force":        pBool("Override an active host:<host> lease held by another holder (audited)."),
@@ -132,16 +132,16 @@ func v4Tools(s *Server) []tool {
 		},
 		{
 			Name: "fleet_shutdown",
-			Desc: "Graceful power-off of one LAN host through the frieren power relay, with policy and active-work guards. " +
-				"ALWAYS DENIED (force cannot override): delphi (self), frieren (DNS/NAS/backups/relay), any status=preserved " +
+			Desc: "Graceful power-off of one LAN host through the relay power relay, with policy and active-work guards. " +
+				"ALWAYS DENIED (force cannot override): control (self), relay (DNS/NAS/backups/relay), any status=preserved " +
 				"host, and power_policy=deny. Already offline → already_offline=true, ok=true, nothing issued. Guards via " +
-				"the relay: eisen (steam/gamescope/sunshine, strata load, interactive ssh sessions) and burgernas (active " +
-				"restic runs on frieren) → would_refuse with active_guards unless force=true; if guards cannot be checked " +
+				"the relay: host-a (interactive desktop sessions, workload load, interactive ssh sessions) and host-b (active " +
+				"restic runs on relay) → would_refuse with active_guards unless force=true; if guards cannot be checked " +
 				"the tool fails closed. dry_run defaults to TRUE (no command issued). dry_run=false requires confirm=<host> " +
 				"and FLEET_POWER_ENABLED=true; it writes a structured audit line and, with FLEET_POWER_AUDIT_TURNS=true, " +
 				"appends an agent_turns turn. Mutating: pass dry_run=false and confirm=<host> to actually power off.",
 			Schema: obj(map[string]any{
-				"host":    pStr("Inventory host name, e.g. eisen."),
+				"host":    pStr("Inventory host name, e.g. host-a."),
 				"dry_run": pBool("Validate only (default true). false issues the shutdown."),
 				"confirm": pStr("Must equal host when dry_run=false."),
 				"force":   pBool("Override active-work guards only (never policy deny or self-halt); default false."),

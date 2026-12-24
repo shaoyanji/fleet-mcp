@@ -119,7 +119,7 @@ type tsStatus struct {
 }
 
 // normHost is the join key: lowercase, the first DNS label, spaces to dashes
-// (a peer's HostName can be "moto g35 5G" while its DNSName is "moto-g35-5g").
+// (a peer's HostName can be "host-i g35 5G" while its DNSName is "device-a").
 func normHost(host string) string {
 	h := strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
 	if i := strings.Index(h, "."); i > 0 {
@@ -173,7 +173,7 @@ func peerLastSeen(p tsPeer) time.Time {
 }
 
 // find resolves a hostname to one peer. Tailscale keeps duplicates when a
-// machine re-registers ("penguin" and "penguin-1", both HostName "penguin"),
+// machine re-registers ("host-j" and "host-j-1", both HostName "host-j"),
 // so every candidate is scored and the best wins: DNSName exact (3) beats
 // HostName exact (2) beats a "-N" duplicate (1); ties go online first, then
 // the most recent LastSeen.

@@ -3,7 +3,7 @@ package main
 // extraTools is the namespaced surface added in v0.3.0: mail_atlas_* (the
 // reading surface over the email archive), appflow_* (the job pipeline and its
 // postings database) and agent_turns_* (the xs turns shim). Each tool is a thin,
-// bounded wrapper over one upstream operation on delphi's loopback; mutating
+// bounded wrapper over one upstream operation on control's loopback; mutating
 // tools take dry_run and are listed as mutating in the hub manifest.
 
 func obj(props map[string]any, required ...string) map[string]any {
@@ -90,7 +90,7 @@ func extraTools(s *Server) []tool {
 		{
 			Name: "mail_atlas_analytics",
 			Desc: "The atlas as aggregates over the last `days` (0 = whole archive, default 90): triage summary, handling, " +
-				"deal and career surfaces, coverage. GET /api/atlas-analytics. lim 1-50 (default 12). Read-only.",
+				"deal and career surfaces, cohost-dge. GET /api/atlas-analytics. lim 1-50 (default 12). Read-only.",
 			Schema: obj(map[string]any{
 				"days": pInt("Window in days, 0-3650 (0 = whole archive; default 90)."),
 				"lim":  pInt("Rows per block, 1-50 (default 12)."),
@@ -261,7 +261,7 @@ func extraTools(s *Server) []tool {
 			Desc: "One application by id: every column a packet or follow-up needs (company, role, category, language, " +
 				"fit, status, stage, nextAction, urls, notes, origin, recruiterEmail, timestamps, linkedMail). " +
 				"GET /api/application-get?id=. Read-only.",
-			Schema: obj(map[string]any{"id": pStr("Application id (slug, e.g. tipico-site-reliability-engineer-m-f-x).")}, "id"),
+			Schema: obj(map[string]any{"id": pStr("Application id (slug, e.g. example-role-slug).")}, "id"),
 			Run:    s.toolAppflowApplication,
 		},
 		{

@@ -854,7 +854,7 @@ func (s *Server) toolNixconfigFlake(args json.RawMessage) (any, error) {
 // ---- nixconfig_kg ---------------------------------------------------------
 
 // kgLock serialises knowledge-graph lookups: the first stats call cost 5.7 s
-// of Nix/iets on delphi's 2 OCPU, and two of them at once is how a small host
+// of Nix/iets on control's a small CPU budget, and two of them at once is how a small host
 // stops answering.
 var kgLock = make(chan struct{}, 1)
 
@@ -911,7 +911,7 @@ func (s *Server) toolNixconfigKg(args json.RawMessage) (any, error) {
 	case "node":
 		id := target
 		if !strings.Contains(id, ":") {
-			return nil, fmt.Errorf("nixconfig_kg: mode=node needs a prefixed id (host:delphi, module:modules/x.nix, doc:docs/y.md, skill:name, tag:name); got %q", target)
+			return nil, fmt.Errorf("nixconfig_kg: mode=node needs a prefixed id (host:control, module:modules/x.nix, doc:docs/y.md, skill:name, tag:name); got %q", target)
 		}
 		argv = append(argv, "blast", id, "--json")
 	}

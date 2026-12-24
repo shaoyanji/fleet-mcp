@@ -65,18 +65,20 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 	backoff := s.backoffState()
 	now := s.now().UTC()
 
-	// Sentinel documents: frieren over the tailnet and delphi on loopback,
-	// fetched concurrently so one slow edge does not double the wait.
+	// Sentinel documents: the peer over the tailnet and the control host on
+	// loopback, fetched concurrently so one slow edge does not double the wait.
 	type sentinelResult struct {
 		name string
 		doc  map[string]any
 	}
+	peerName := s.sentinelPeerName()
+	controlName := s.sentinelControlName()
 	sentCh := make(chan sentinelResult, 2)
 	go func() {
-		sentCh <- sentinelResult{"frieren", s.fetchSentinel("frieren", s.cfg.SentinelURL)}
+		sentCh <- sentinelResult{peerName, s.fetchSentinel(peerName, s.cfg.SentinelURL)}
 	}()
 	go func() {
-		sentCh <- sentinelResult{"delphi", s.fetchSentinel("delphi", s.cfg.SentinelLocalURL)}
+		sentCh <- sentinelResult{controlName, s.fetchSentinel(controlName, s.cfg.SentinelLocalURL)}
 	}()
 	sentinelSources := map[string]any{}
 	sentinelSelf := map[string]map[string]any{}
@@ -130,20 +132,64 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 	staleUnresolved := 0
 	subjectCount := 0
 	workTruncated := false
-	laneHost := map[string]string{}
+	// laneHosts maps a lane name / agent type to every host that declares it.
+	// A shared agent type has multiple hosts; work is attributed only when the
+	// turn names a specific lane (or the lane is unambiguous).
+	laneHosts := map[string][]string{}
+	addLaneHost := func(key, lh string) {
+		if key == "" || lh == "" {
+			return
+		}
+		for _, have := range laneHosts[key] {
+			if have == lh {
+				return
+			}
+		}
+		laneHosts[key] = append(laneHosts[key], lh)
+	}
 	for _, d := range decls {
 		lh := d.Host
 		if lh == "" {
 			lh = defaultHost
 		}
-		if d.Name != "" {
-			laneHost[strings.ToLower(d.Name)] = lh
-		}
-		if d.Agent != "" {
-			if _, ok := laneHost[strings.ToLower(d.Agent)]; !ok {
-				laneHost[strings.ToLower(d.Agent)] = lh
+		addLaneHost(strings.ToLower(d.Name), lh)
+		addLaneHost(strings.ToLower(d.Agent), lh)
+	}
+	laneMatchHost := func(src, subj string, evClaims []string) string {
+		matched := ""
+		for _, d := range decls {
+			dk, da := strings.ToLower(d.Name), strings.ToLower(d.Agent)
+			if dk != src && da != src {
+				continue
+			}
+			lh := d.Host
+			if lh == "" {
+				lh = defaultHost
+			}
+			hit := false
+			if dk != "" && strings.Contains(strings.ToLower(subj), dk) {
+				hit = true
+			}
+			if !hit {
+				for _, cl := range evClaims {
+					if dk != "" && strings.Contains(strings.ToLower(cl), dk) {
+						hit = true
+						break
+					}
+				}
+			}
+			if hit {
+				if matched == "" {
+					matched = lh
+				} else if matched != lh {
+					matched = "__ambiguous__"
+				}
 			}
 		}
+		if matched == "__ambiguous__" {
+			return ""
+		}
+		return matched
 	}
 	// Active leases: leaves under the matching host, the lane's host, or the
 	// control host (path:/job: and unmatched resources).
@@ -168,8 +214,8 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 				}
 			}
 		case "pane":
-			if lh, ok := laneHost[strings.ToLower(val)]; ok && lh != "" {
-				hn = lh
+			if hs := laneHosts[strings.ToLower(val)]; len(hs) > 0 && hs[0] != "" {
+				hn = hs[0]
 			}
 		}
 		if _, ok := hosts[hn]; !ok {
@@ -206,15 +252,22 @@ func (s *Server) toolFleetTree(args json.RawMessage) (any, error) {
 			src := strings.ToLower(strings.TrimSpace(evStr(e, "source")))
 			hostName := ""
 			basis := "default"
-			if h, ok := laneHost[src]; ok {
-				hostName, basis = h, "lane"
-			} else if _, ok := hosts[src]; ok {
-				hostName, basis = src, "host"
-			} else if src != "" {
-				for hn := range hosts {
-					if strings.EqualFold(hn, src) {
-						hostName, basis = hn, "host"
-						break
+			if hs, ok := laneHosts[src]; ok && len(hs) > 0 {
+				if len(hs) == 1 {
+					hostName, basis = hs[0], "lane"
+				} else if mh := laneMatchHost(src, subj, evStrs(e, "claims")); mh != "" {
+					hostName, basis = mh, "lane"
+				}
+			}
+			if hostName == "" {
+				if _, ok := hosts[src]; ok {
+					hostName, basis = src, "host"
+				} else if src != "" {
+					for hn := range hosts {
+						if strings.EqualFold(hn, src) {
+							hostName, basis = hn, "host"
+							break
+						}
 					}
 				}
 			}

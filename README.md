@@ -1,232 +1,219 @@
 # fleet-mcp
 
-The nixconfig fleet MCP server: a stateless JSON-RPC 2.0 (Streamable HTTP)
-server hosted on **delphi** that answers fleet questions and runs the fleet's
-own tasks.
+A stateless JSON-RPC 2.0 (Streamable HTTP) MCP server for a small personal fleet.
+It answers live fleet questions from compiled inventory and upstream APIs, and
+runs controlled mutating actions (power, pane dispatch, leases, repo sync) with
+dry-run defaults, hard guards, and audit logs.
 
-Two edges, one binary:
+- Zero personal defaults: every site-specific host, domain, secret and path comes
+  from environment variables or `inventory.toml`.
+- Read-first: mutations default to `dry_run=true`, and `FLEET_READONLY=true` hides
+  every mutating tool at registration time.
+- Toolsets: `FLEET_TOOLSETS` selects only the surface a client needs.
+- Tool catalog: [docs/TOOLS.md](docs/TOOLS.md) is generated from the code and
+  checked in CI.
 
-- **tailnet** — `tailscale serve` mount on delphi (`https://delphi.cloudforest-kardashev.ts.net:8470/`),
-  no token: a tailnet peer (100.64.0.0/10) is trusted by source address.
-- **public** — `https://fleet.bountystash.com/` through a Cloudflare Tunnel,
-  bearer token required (`Authorization: Bearer <token>`, `X-Fleet-Token`, or
-  `?token=<token>` for clients whose URL field is the only input, e.g. Gemini's
-  *Custom apps* connector).
+## Architecture
 
-The token is `FLEET_MCP_TOKEN` in the environment (the systemd unit reads it
-from the sops secret `CLOUDFLARE`-style apikeys plane: `FLEET.MCP.TOKEN`).
-`FLEET_MCP_TAILNET_ALLOW=0` disables the tailnet bypass.
-
-Agent procedure (when to call, auth, dry-run safety, full tool map):
-[`skills/fleet-mcp/SKILL.md`](skills/fleet-mcp/SKILL.md).
-
-## Tools
-
-| tool | what it does |
-| --- | --- |
-| `fleet_hosts` | inventory.toml: hosts, role, status, kind, arch, managed, network + live tailnet state (tailnet_matched, online, tailnet_ip, tailnet_peer, path); filters status/kind/managed/query |
-| `fleet_host` | one host: full inventory record + its tailnet peer (online, last seen, addresses, tags, path) |
-| `tailnet_status` | the tailnet as delphi sees it: self, every peer, online/offline counts, direct-or-relay path |
-| `tailnet_ping` | `tailscale ping` a peer: pong samples with `latency_ms`, `via`, `direct` (probed with `--until-direct=false` so `count` is honoured) |
-| `nixconfig_status` | the nixconfig checkout: branch, HEAD, subject, dirty files, ahead/behind upstream, secrets submodule object `{path, sha, state, in_sync, ref}` |
-| `nixconfig_sync` | `git fetch --prune`; `mode=pull` fast-forwards when clean and strictly behind (refuses dirty/diverged), optional submodule update |
-| `secrets_list` | key paths of a sops file (never values) — `apikeys`, `secrets`, `taskfile`, `fullsecrets`, `pii` |
-| `secrets_insert` | insert a NEW secret through the repo's own `infra:secrets:insert:*` task (submodule commit+push, mirror+drift for secrets.yaml, parent commit+push); `dry_run` validates only; values are never echoed |
-
-Peer joins use the inventory's `tailscale_ip` first, then `tailscale_hostname`, then the
-inventory name; a Tailscale duplicate node (`penguin` vs `penguin-1`, same HostName) is
-resolved by exact MagicDNS label, then online, then most recent `last_seen`. `last_seen`
-is omitted for online peers (their Go zero time) and `tags` is always a list.
-
-Read-only tools never mutate. `secrets_insert` is the only mutating tool: it
-runs the same task a person runs, so the write proof, the commit, the mirror
-drift gate and the push come with it.
-
-## Auth model
-
-1. A token sent by the caller is checked first (constant-time); a wrong token
-   is refused even from the tailnet.
-2. Otherwise a tailnet peer is allowed: a direct connection from
-   `100.64.0.0/10`, loopback on the host (the operator), or a `tailscale serve`
-   proxy (loopback + `X-Forwarded-For` whose right-most entry is the peer).
-3. A request carrying Cloudflare's `CF-Connecting-IP` / `CF-Ray` is on the
-   public path and never counts as tailnet — whatever source address the
-   tunnel used.
-
-## Build
-
-```sh
-CGO_ENABLED=0 go build -ldflags "-s -w -X main.version=$(git describe --tags)" -o fleet-mcp .
-go test ./...
+```
+ MCP client (Gemini CLI / Claude Code / Codex / HTTP)
+        │  Bearer token, X-Fleet-Token, ?token=, or tailnet peer
+        ▼
+ ┌───────────────────────────────┐
+ │  fleet-mcp (127.0.0.1:8108)   │  Go, zero dependencies
+ │  toolsets · dry-run · guards  │
+ └───────┬───────────────┬───────┘
+         │               │
+   compiled truth    upstream APIs / CLIs
+   inventory.toml    sentinel · gatus · agent-turns · tasks
+   repo + sops keys  tmux panes · ssh power relay (allowlisted)
 ```
 
-Or with Nix (flake, `x86_64-linux` and `aarch64-linux`):
+Topology is role-based and configurable:
 
-```sh
-nix build .#fleet-mcp            # packages.<system>.default / .fleet-mcp
-./result/bin/fleet-mcp --version
-nix run .#                     # apps.<system>.default
-nix build .#checks.x86_64-linux.test
-nix develop                    # go + gopls
+- **control host** (`FLEET_CONTROL_HOST`): where the server runs; always
+  shutdown-denied.
+- **relay host** (`FLEET_RELAY_HOST`): LAN power relay and sentinel peer; always
+  shutdown-denied.
+- **inventory** (`inventory.toml`): hosts, network, panes, services, policies.
+
+Full design: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Security model: [docs/SECURITY.md](docs/SECURITY.md).
+
+## Quickstart
+
+### NixOS flake module
+
+```nix
+{
+  inputs.fleet-mcp.url = "github:shaoyanji/fleet-mcp/v0.8.0";
+  # in a NixOS configuration:
+  imports = [ inputs.fleet-mcp.nixosModules.default ];
+  services.fleetMcp = {
+    enable = true;
+    port = 8108;
+    environmentFile = "/run/secrets/fleet-mcp.env"; # FLEET_MCP_TOKEN etc.
+    environment = {
+      NIXCONFIG_DIR = "/path/to/repo";
+      FLEET_CONTROL_HOST = "my-control-host";
+      FLEET_RELAY_HOST = "my-relay-host";
+      FLEET_TOOLSETS = "all";
+    };
+  };
+}
 ```
 
-Dependencies at runtime: `tailscale`, `git`, `yq`, `sops`, `task` on PATH;
-`NIXCONFIG_DIR` pointing at the nixconfig checkout (default
-`/home/devji/Documents/nixconfig`).
+### `nix run`
 
-## Namespaced tools (v0.3.0)
+```bash
+nix run github:shaoyanji/fleet-mcp/v0.8.0 -- --version
+```
 
-Three upstream surfaces on delphi's loopback, each behind a namespace. Base URLs
-come from the environment with loopback defaults — no tool takes a URL, so there
-is no SSRF surface; tokens (`APPFLOW_BOARD_BEARER`, `AGENT_TURNS_TOKEN`) stay
-server-side and are redacted from every error text.
+### Go binary
 
-### mail_atlas_* — Mail Atlas (127.0.0.1:8085, `modules/services/mail-atlas/openapi.json`)
+```bash
+go build -trimpath -ldflags "-s -w -X main.version=0.8.0 -X main.commit=$(git rev-parse --short HEAD) -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" -o fleet-mcp .
+./fleet-mcp
+```
 
-| tool | OpenAPI operation(s) | notes |
+Release tarballs with `SHA256SUMS` are published for `linux/amd64`,
+`linux/arm64` and `darwin/arm64`.
+
+### MCP client configuration
+
+Streamable HTTP endpoint `http://127.0.0.1:8108/` (or your reverse proxy URL).
+
+Gemini CLI (`~/.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "fleet": {
+      "httpUrl": "https://fleet.example.com/",
+      "headers": { "Authorization": "Bearer ${FLEET_MCP_TOKEN}" }
+    }
+  }
+}
+```
+
+Claude Code:
+
+```bash
+claude mcp add --transport http fleet https://fleet.example.com/ \
+  --header "Authorization: Bearer $FLEET_MCP_TOKEN"
+```
+
+Codex (`~/.codex/config.toml`):
+
+```toml
+[mcp_servers.fleet]
+url = "https://fleet.example.com/"
+bearer_token_env_var = "FLEET_MCP_TOKEN"
+```
+
+Public exposure note: put the server behind a TLS reverse proxy (for example
+Cloudflare Tunnel with Cloudflare Access / OAuth at the edge, or a tailnet
+service). The server itself authenticates with a constant-time bearer token or
+trusts a tailnet peer; it does not run OAuth. Requests that carry Cloudflare
+headers (`CF-Connecting-IP`, `CF-Ray`) are never treated as tailnet peers even
+when they arrive from loopback.
+
+Endpoints:
+
+- `GET /healthz` — liveness: service, version, active toolsets, read-only mode,
+  tool count. No secrets.
+- `GET /readyz` — readiness: 200 when the inventory loads, 503 otherwise.
+- `POST /` — MCP JSON-RPC (`initialize`, `tools/list`, `tools/call`).
+- `GET /` — authorized service info (auth mode, upstreams, tool names).
+
+## Toolsets
+
+`FLEET_TOOLSETS` is a comma-separated list; default `all`.
+
+| Toolset | Tools | Purpose |
 | --- | --- | --- |
-| `mail_atlas_overview` | GET /api/atlas-facets + GET /api/atlas-stats | one call, two ops |
-| `mail_atlas_next` | GET /api/atlas-next | lim 1-100 |
-| `mail_atlas_search` | GET /api/atlas-search | q required; box default inbox; snippet capped (snippet_chars) |
-| `mail_atlas_message` | GET /api/atlas-message | bodyPlain capped (max_chars, body_truncated/body_length) |
-| `mail_atlas_thread` | GET /api/atlas-thread | lim 1-200 |
-| `mail_atlas_taxonomy` | GET /api/atlas-taxonomy · GET /api/atlas-tags (with q) | taxonomy or tag completion |
-| `mail_atlas_analytics` | GET /api/atlas-analytics | days 0-3650 |
-| `mail_atlas_senders` | GET /api/atlas-senders | |
-| `mail_atlas_newsletters` | GET /api/atlas-newsletters | |
-| `mail_atlas_boxes` | GET /api/atlas-boxes | bounded here (box filter, off/lim, truncated) |
-| `mail_atlas_views` | GET /api/atlas-views · GET /api/atlas-view-run (with run_id) | |
-| `mail_atlas_actions` | GET /api/atlas-actions | status default pending |
-| `mail_atlas_commands` | GET /api/atlas-commands | |
-| `mail_atlas_act` *(mutating)* | POST /api/atlas-act | kind archive\|delete\|hermes; dry_run |
-| `mail_atlas_box_set` *(mutating)* | POST /api/atlas-box-set | dry_run |
-| `mail_atlas_close` *(mutating)* | POST /api/atlas-close · POST /api/atlas-command-close (target=command) | dry_run |
-| `mail_atlas_command` *(mutating)* | POST /api/atlas-command | dry_run |
-| `mail_atlas_view_save` *(mutating)* | POST /api/atlas-view-save | dry_run |
-| `mail_atlas_view_delete` *(mutating)* | DELETE /api/atlas-view-delete | dry_run |
-| `GET /openapi.json` | — | not a tool (the contract document itself) |
+| `core` | 7 | hosts, tailnet, sentinel, services, `fleet_tree` |
+| `nix` | 9 | repo status/sync/read/tasks/flake/kg/check, sops key paths/insert |
+| `power` | 2 | `fleet_wake`, `fleet_shutdown` |
+| `panes` | 3 | `fleet_panes`, `fleet_pane_tail`, `fleet_agent_dispatch` |
+| `leases` | 1 | `fleet_lease` (time-bounded resource leases) |
+| `turns` | 9 | `agent_turns_*` and `agent_hermes` |
+| `mail` | 19 | `mail_atlas_*` archive reads and decisions |
+| `appflow` | 15 | `appflow_*` pipeline and postings |
 
-### appflow_* — job pipeline (board 127.0.0.1:8462; API 127.0.0.1:8080; postings 8101)
+65 tools total: 45 read-only, 20 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
 
-| tool | upstream | notes |
+## Environment variables
+
+| Variable | Default | Purpose |
 | --- | --- | --- |
-| `appflow_applications` | GET /api/applications (board) | lim 1-500 |
-| `appflow_search` | GET /api/application-search (API directly — the board does not proxy it) | q required |
-| `appflow_pipeline` | GET /api/application-pipeline | |
-| `appflow_application` | GET /api/application-get?id= | id validated |
-| `appflow_application_mail` | GET /api/application-mail?applicationId= | |
-| `appflow_discovered` | GET /api/applications-discovered | |
-| `appflow_analytics` | GET /api/application-analytics | |
-| `appflow_employer_check` | GET /api/application-search + local normalisation | verdict new\|employer_exists\|duplicate_role |
-| `appflow_postings` | GET /api/postings (job-db-scraper) | limit 1-100 |
-| `appflow_posting` | GET /api/postings/{id} | description capped |
-| `appflow_posting_stats` | GET /api/stats (+ /api/sources) | |
-| `appflow_update` *(mutating)* | POST /api/application-update (bearer) | dry_run |
-| `appflow_upsert` *(mutating)* | POST /api/application-upsert (bearer) | dry_run |
-| `appflow_link` *(mutating)* | POST /api/application-link (bearer) | dry_run |
-| `appflow_unlink` *(mutating)* | POST /api/application-unlink (bearer) | dry_run |
+| `PORT` | `8108` | Loopback listen port (`127.0.0.1:$PORT`) |
+| `FLEET_MCP_TOKEN` | empty | Bearer token; empty allows every caller (tailnet-only) |
+| `FLEET_MCP_TAILNET_ALLOW` | `1` | `0` disables tailnet source-address trust |
+| `NIXCONFIG_DIR` | `~/Documents/nixconfig` | Repo checkout with `inventory.toml` |
+| `PUBLIC_URL` / `TAILNET_URL` | empty | Advertised URLs in info output |
+| `FLEET_CONTROL_HOST` | short hostname | Control host name (self, sentinel source) |
+| `FLEET_RELAY_HOST` | empty | Power relay host name (hard shutdown deny) |
+| `FLEET_DENY_SHUTDOWN_HOSTS` | empty | Extra comma-separated hard shutdown denies |
+| `FLEET_SENTINEL_PEER_NAME` | `relay` | Name of the tailnet sentinel source |
+| `FLEET_SENTINEL_URL` | empty | Peer sentinel status URL |
+| `FLEET_SENTINEL_LOCAL_URL` | `http://127.0.0.1/sentinel/status.json` | Loopback sentinel URL |
+| `FLEET_GATUS_URL` | `http://127.0.0.1:8181` | Gatus API base |
+| `FLEET_TAILNET_DOMAIN` | `tailnet.example` | Default tailnet domain for service URLs |
+| `FLEET_TOOLSETS` | `all` | Comma list of toolsets to register |
+| `FLEET_READONLY` | empty | `true` hides all mutating tools |
+| `FLEET_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `FLEET_LOG_FORMAT` | `text` | `text` or `json` (routed through the redactor) |
+| `FLEET_MCP_TAILNET_ALLOW` | `1` | Tailnet peers allowed without token |
+| `FLEET_MAIL_ATLAS_URL` | `http://127.0.0.1:8085` | Mail Atlas upstream |
+| `FLEET_APPFLOW_URL` | `http://127.0.0.1:8462` | Appflow board upstream |
+| `FLEET_APPFLOW_API_URL` | `http://127.0.0.1:8080` | Appflow archive API |
+| `FLEET_JOBS_URL` | `http://127.0.0.1:8101` | Postings API |
+| `FLEET_AGENT_TURNS_URL` | `http://127.0.0.1:8093` | Agent-turns shim |
+| `APPFLOW_BOARD_BEARER` | empty | Board write bearer |
+| `AGENT_TURNS_TOKEN` | empty | Agent-turns post token |
+| `FLEET_POWER_ENABLED` | empty | `true` allows real relay execution |
+| `FLEET_POWER_RELAY` | empty | SSH target for the forced-command relay |
+| `FLEET_POWER_RELAY_KEY` | `~/.config/fleet-mcp/power_key` | Relay SSH key |
+| `FLEET_POWER_RELAY_KNOWN_HOSTS` | `~/.config/fleet-mcp/power_known_hosts` | Relay known hosts |
+| `FLEET_POWER_AUDIT_LOG` | `~/.local/state/fleet-mcp/power-audit.jsonl` | Power audit log |
+| `FLEET_POWER_AUDIT_TURNS` | empty | `true` mirrors audits to agent turns |
+| `TMUX_TMPDIR` | `/run/user/1000` | tmux server socket directory |
+| `FLEET_TURNS_DASHBOARD_URL` | `http://127.0.0.1:8099` | Hermes/turns dashboard |
+| `FLEET_AGENT_CONTROL_ENABLED` | empty | `true` allows dispatch/reap/lease mutations |
+| `FLEET_AGENT_AUDIT_LOG` | `~/.local/state/fleet-mcp/agent-audit.jsonl` | Dispatch audit log |
+| `PANE_BACKOFF_STATE` | `~/.local/state/agent-panes/backoff.json` | Pane backoff state |
+| `FLEET_ISSUE_LEDGER` | `~/.local/state/nixconfig/issue-ledger.jsonl` | Issue ledger |
+| `FLEET_LEASE_STATE` | `~/.local/state/fleet-mcp/leases.json` | Lease store |
 
-### agent_turns_* — xs agent-turns shim (127.0.0.1:8093)
+## Safety model
 
-| tool | route | notes |
-| --- | --- | --- |
-| `agent_turns_list` | GET /v1/events | repo/subject/source filters, limit 1-200, since filter; scanned/truncated passthrough |
-| `agent_turns_get` | GET /v1/events?limit=200 + prefix match | frame id or client UUID prefix |
-| `agent_turns_notes` | GET /v1/notes | note/kind/status filters |
-| `agent_turns_health` | GET /healthz | no auth |
-| `agent_turns_post` *(mutating)* | POST /v1/events | fleet token (AGENT_TURNS_TOKEN), field rules checked locally, dry_run |
+- **Dry run defaults**: power, dispatch, lease, reap, note-post, secret insert and
+  every upstream write default to `dry_run=true`.
+- **Hard power denials**: control host, relay host, `FLEET_DENY_SHUTDOWN_HOSTS`,
+  `status=preserved` and `network.power_policy=deny` are always refused; `force`
+  cannot override them. Active-work guards and leases fail closed.
+- **Forced-command relay**: real power commands traverse one SSH key restricted
+  to a host allowlist on the relay host; the MCP server never gets a general
+  shell there.
+- **Secrets**: `secrets_list` returns key paths only; `nixconfig_read` denies
+  secrets paths by path and by SOPS metadata content; every emitted string and
+  log attribute passes the redactor.
+- **Leases**: one active lease per `host:`/`pane:`/`path:`/`job:` resource with
+  flock + atomic writes; conflicts refuse unless forced with a reason (audited).
+- **Modal detection**: agent panes parked on confirmation/permission prompts are
+  classified `MODAL` and refused by dispatch; `fleet_pane_tail` is read-only.
 
-The shim exposes no streaming route to adapt: the log is a snapshot read, so
-every call is bounded and terminates.
+Details: [docs/SECURITY.md](docs/SECURITY.md).
 
+## Development
 
-## v0.4.0 — observability, introspection, gates, power (56 tools)
+```bash
+gofmt -l .                 # must be empty
+go vet ./...
+go test -race ./...
+bash scripts/check-sanitize.sh
+UPDATE_DOCS=1 go test -run TestToolsDocsFresh ./...   # regenerate docs/TOOLS.md
+```
 
-Nine tools on top of v0.3.0's 47. Read-only unless marked mutating; both power
-tools default to `dry_run: true`.
-
-| tool | what | mutating |
-| --- | --- | --- |
-| `fleet_sentinel` | frieren sentinel (tailnet) + delphi sentinel (loopback) + delphi Gatus; `failed_units` keeps `null` (unobservable) vs `[]` (observed none); peer age vs budget (frieren's `peerMaxAgeHoursByHost`, default 1.0 h) | no |
-| `fleet_services` | `software.services` + `network.links` from inventory, optional Gatus health join | no |
-| `nixconfig_tasks` | Taskfile.yml + taskfiles/*.yml via yq: desc, summary, deps, var names, shard, and `kind` from flake/check-inventory.nix; never executes | no |
-| `nixconfig_read` | list/search/read/log confined to the repo; 16 KiB cap; **secrets denylist** by path and by sops metadata; traversal and symlink escapes refused | no |
-| `nixconfig_flake` | flake.lock parsed in-process: nodes, rev, age_days, follows, held pins (`nixpkgs-netbook`, `nixpkgs-nvidia`) | no |
-| `nixconfig_kg` | kg-query.sh stats/host/module/blast/node under a single-flight lock, results capped with truncated flag | no |
-| `nixconfig_check` | ONE allowlisted read-only gate (or `host` with MODE=eval) under oom-guard.sh and `NIX_CONFIG=max-jobs = 0`, single-flight, 8 KiB output tail; `checks:flake`, `checks:boot`, `checks:build:route`, `checks:nix:fix`, `checks:quick` refused by name | no |
-| `fleet_wake` | WoL via the frieren forced-command relay; needs compiled MAC and policy != deny; already-online short-circuits | **yes** (`dry_run` default true) |
-| `fleet_shutdown` | graceful power-off via the relay with policy deny (delphi, frieren, preserved), guards (eisen: steam/gamescope/sunshine/strata/ssh/load; burgernas: restic units), `confirm=<host>`, audit line | **yes** (`dry_run` default true) |
-
-Power execution is gated by `FLEET_POWER_ENABLED=true`; unset means `dry_run:
-false` refuses cleanly while `dry_run: true` still validates. The relay is
-`modules/services/fleet-power-relay.nix` on frieren: one restricted authorized
-key (`command=".../fleet-power-helper",restrict`) that can only run
-`wake|probe|guards|shutdown <host>` against the compiled inventory table.
-
-
-## v0.5.0 / v0.6.0 — agent fleet director and the dendritic harness (63 -> 64 tools, now 65)
-
-v0.5.0 added the director plane (7 tools): `fleet_panes`, `fleet_pane_tail`,
-`agent_turns_queue`, `agent_turns_reap`, `agent_turns_note_post`,
-`fleet_agent_dispatch`, `agent_hermes`. Mutating director tools default
-`dry_run: true` and need `FLEET_AGENT_CONTROL_ENABLED=true`.
-
-v0.6.0 adds the first dendritic harness slice, `fleet_tree` (64th tool, read-only):
-
-| tool | what |
-| --- | --- |
-| `fleet_tree` | one tree assembled server-side: branches = compiled inventory hosts (+ tailnet online), twigs = pane roster lanes + live tmux windows (+ backoff at depth 3), leaves = newest unresolved agent turn per subject from the xs ledger and the sentinel self/peer state. Bounds: `depth` 1-3 (default 2), `limit` 1-100 (default 30, also the work rows per host cap), `stale_days` 1-90, optional `hosts`. `truncated=true` when a bound cuts rows; `sources` names any unreachable input; every string is redacted and nothing is written. Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). |
-
-## v0.7.1 — devin permission selector reads as MODAL (65 tools)
-
-`paneModalRe` now matches devin's tool-permission selector: footer
-`↑↓ select · ←→ 1-4 scope · e edit · ↵ confirm · esc cancel`, `↑↓ select · ↵ confirm`,
-`↑↓ navigate ... select`, `── Private input ──`, `❭ N.` rows, and the selector
-markers `❭ Allow`, `Bypass mode` and `Exec(`. `fleet_agent_dispatch` dry-run on a
-pane parked on that selector now returns guard `pane-modal` and
-`would_refuse: true` instead of typing Enter into Allow. Kept in step with
-`scripts/task/fleetpane.sh` and `scripts/task/pane-watch.sh`.
-
-## v0.7.0 — dendritic harness slice 2: leases (65 tools)
-
-`fleet_lease` (65th tool) manages time-bounded leases across the harness:
-
-| argument | meaning |
-| --- | --- |
-| `action` | `list` (default, read-only) \| `acquire` \| `renew` \| `release` |
-| `resource` | typed keys only: `host:<name>`, `pane:<name>`, `path:<repo-rel>`, `job:<id>`; host and pane names are checked against `inventory.toml` |
-| `holder` | who holds the lease (required for mutations) |
-| `ttl_minutes` | 1-240, default 30 |
-| `reason` | why; required with `force=true` to override another holder |
-| `force` | override another holder's lease (audit-logged) |
-| `dry_run` | mutations default `true` and need `FLEET_AGENT_CONTROL_ENABLED=true` to execute |
-
-One active lease per resource, stored in `~/.local/state/fleet-mcp/leases.json`
-(`FLEET_LEASE_STATE` overrides the path) with `flock` around read-modify-write
-and atomic temp/fsync/rename. Expired TTLs are pruned and audited on every read
-and write. The same holder's acquire/renew is idempotent (keeps `acquired_at`,
-refreshes `renewed_at`/`expires_at`); overriding or releasing another holder
-needs `force=true` plus a non-empty `reason`, and the override is written to the
-audit log.
-
-Integration: `fleet_tree` surfaces active leases as leaves under the matching
-host, the lane's host, or the control host (`path:`/`job:`); `fleet_agent_dispatch`
-guards `pane:<lane>` and `path:<claim>`; `fleet_wake` and `fleet_shutdown` guard
-`host:<host>`. Same holder or `force=true` passes (a forced bypass is audited).
-
-## v0.6.1 — director polish and intent parity (64 tools)
-
-- `fleet_panes` hydrates `xs` and `roster.rows[].claim` / `newest` directly in
-  Go from the agent-turns client (`GET /v1/events`), the same source
-  `agent_turns_queue` reads. It no longer runs the external `os xs` CLI or
-  needs `XS_TURNS_URL`; `xs.state` is `ok` when the client answers.
-- One dispatch-eligibility rule is shared by `fleet_panes` and
-  `fleet_agent_dispatch`: a declared lane is eligible when it is not ABSENT,
-  BUSY, MODAL, DEAD, MISSING or UNREAD, backoff is due, and no live in_progress
-  turn on xs belongs to the lane. A quiet lane without a claim is an idle
-  prompt (`stall_kind: "idle-prompt"`); a quiet lane that still owns a live
-  claim is `claimed-stall` and triggers the `lane-claimed-stall` guard.
-- `agent_turns_reap` and `fleet_agent_dispatch` default to the one canonical
-  source `fleet-director`, declared in nixconfig `flake/intents.nix`.
-- `FLEET_POWER_ENABLED` is now a typed NixOS option
-  `services.fleetMcp.powerEnabled` (default `false`).
+History: [CHANGELOG.md](CHANGELOG.md). License: [LICENSE](LICENSE) (MIT).

@@ -13,7 +13,7 @@ import (
 
 func testServer(t *testing.T) *Server {
 	t.Helper()
-	return &Server{cfg: &Config{Token: "s3cret-token", AllowTailnet: true, RepoDir: t.TempDir(), HostName: "delphi"}}
+	return &Server{cfg: &Config{Token: "s3cret-token", AllowTailnet: true, RepoDir: t.TempDir(), HostName: "control"}}
 }
 
 func doReq(s *Server, method, path string, headers map[string]string) *httptest.ResponseRecorder {

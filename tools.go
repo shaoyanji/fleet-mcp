@@ -19,9 +19,111 @@ type tool struct {
 	Run    func(args json.RawMessage) (any, error)
 }
 
-func tools(s *Server) []tool {
+// allToolsets is the fixed toolset order (FLEET_TOOLSETS, comma list).
+var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow"}
+
+// mutatingTools is the exact set of tools that can change state. They are
+// hidden at registration time when FLEET_READONLY=true.
+var mutatingTools = map[string]bool{
+	"nixconfig_sync": true, "secrets_insert": true,
+	"mail_atlas_act": true, "mail_atlas_box_set": true, "mail_atlas_close": true,
+	"mail_atlas_command": true, "mail_atlas_view_save": true, "mail_atlas_view_delete": true,
+	"appflow_update": true, "appflow_upsert": true, "appflow_link": true, "appflow_unlink": true,
+	"agent_turns_post": true, "agent_turns_reap": true, "agent_turns_note_post": true,
+	"agent_hermes": true, "fleet_agent_dispatch": true,
+	"fleet_wake": true, "fleet_shutdown": true, "fleet_lease": true,
+}
+
+// toolsetOf maps every registered tool to its toolset.
+func toolsetOf(name string) string {
+	switch name {
+	case "fleet_hosts", "fleet_host", "tailnet_status", "tailnet_ping", "fleet_sentinel", "fleet_services", "fleet_tree":
+		return "core"
+	case "nixconfig_status", "nixconfig_sync", "secrets_list", "secrets_insert", "nixconfig_tasks", "nixconfig_read", "nixconfig_flake", "nixconfig_kg", "nixconfig_check":
+		return "nix"
+	case "fleet_wake", "fleet_shutdown":
+		return "power"
+	case "fleet_panes", "fleet_pane_tail", "fleet_agent_dispatch":
+		return "panes"
+	case "fleet_lease":
+		return "leases"
+	case "mail_atlas_overview", "mail_atlas_next", "mail_atlas_search", "mail_atlas_message", "mail_atlas_thread", "mail_atlas_taxonomy", "mail_atlas_analytics", "mail_atlas_senders", "mail_atlas_newsletters", "mail_atlas_boxes", "mail_atlas_views", "mail_atlas_actions", "mail_atlas_commands", "mail_atlas_act", "mail_atlas_box_set", "mail_atlas_close", "mail_atlas_command", "mail_atlas_view_save", "mail_atlas_view_delete":
+		return "mail"
+	case "appflow_applications", "appflow_search", "appflow_pipeline", "appflow_application", "appflow_application_mail", "appflow_discovered", "appflow_analytics", "appflow_employer_check", "appflow_postings", "appflow_posting", "appflow_posting_stats", "appflow_update", "appflow_upsert", "appflow_link", "appflow_unlink":
+		return "appflow"
+	default:
+		if strings.HasPrefix(name, "agent_turns_") || name == "agent_hermes" {
+			return "turns"
+		}
+	}
+	return "core"
+}
+
+func toolCatalog(s *Server) []tool {
 	return append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...)
 }
+
+// activeToolsets resolves FLEET_TOOLSETS (default all). Unknown names are
+// ignored; "all" selects every toolset.
+func (s *Server) activeToolsets() map[string]bool {
+	out := map[string]bool{}
+	raw := []string{}
+	if s.cfg != nil {
+		raw = s.cfg.Toolsets
+	}
+	all := len(raw) == 0
+	for _, t := range raw {
+		if strings.EqualFold(strings.TrimSpace(t), "all") {
+			all = true
+		}
+	}
+	if all {
+		for _, t := range allToolsets {
+			out[t] = true
+		}
+		return out
+	}
+	for _, t := range raw {
+		t = strings.ToLower(strings.TrimSpace(t))
+		for _, known := range allToolsets {
+			if t == known {
+				out[t] = true
+			}
+		}
+	}
+	return out
+}
+
+func (s *Server) activeToolsetsList() []string {
+	active := s.activeToolsets()
+	out := []string{}
+	for _, t := range allToolsets {
+		if active[t] {
+			out = append(out, t)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// toolList filters the registered catalog by active toolsets and read-only mode.
+func (s *Server) toolList() []tool {
+	active := s.activeToolsets()
+	readonly := s.cfg != nil && s.cfg.ReadOnly
+	out := []tool{}
+	for _, tl := range toolCatalog(s) {
+		if !active[toolsetOf(tl.Name)] {
+			continue
+		}
+		if readonly && mutatingTools[tl.Name] {
+			continue
+		}
+		out = append(out, tl)
+	}
+	return out
+}
+
+func tools(s *Server) []tool { return s.toolList() }
 
 func baseTools(s *Server) []tool {
 	return []tool{
@@ -49,11 +151,11 @@ func baseTools(s *Server) []tool {
 			Name: "fleet_host",
 			Desc: "One host: the full inventory record (hardware, network, notes, role, status, kind, arch) plus its live " +
 				"tailnet peer (online, last seen, addresses, tags, path; matched_by names the key that joined them — " +
-				"tailscale_ip beats tailscale_hostname beats the inventory name). Required: name (e.g. \"delphi\"). Read-only.",
+				"tailscale_ip beats tailscale_hostname beats the inventory name). Required: name (e.g. \"control\"). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"name": map[string]any{"type": "string", "description": "Host name from inventory.toml, e.g. \"delphi\"."},
+					"name": map[string]any{"type": "string", "description": "Host name from inventory.toml, e.g. \"control\"."},
 				},
 				"required": []string{"name"},
 			},
@@ -61,7 +163,7 @@ func baseTools(s *Server) []tool {
 		},
 		{
 			Name: "tailnet_status",
-			Desc: "The tailnet as delphi sees it: this node, every peer with online/OS/addresses/tags/exit-node and the " +
+			Desc: "The tailnet as control sees it: this node, every peer with online/OS/addresses/tags/exit-node and the " +
 				"direct-or-relay path (last_seen only for offline peers; tags is always a list), plus online/offline " +
 				"counts. Read-only.",
 			Schema: map[string]any{
@@ -74,14 +176,14 @@ func baseTools(s *Server) []tool {
 		},
 		{
 			Name: "tailnet_ping",
-			Desc: "tailscale ping a peer from delphi: pong samples, each with latency, latency_ms, via and direct " +
+			Desc: "tailscale ping a peer from control: pong samples, each with latency, latency_ms, via and direct " +
 				"(true = direct path, false = DERP relay), plus top-level direct (any sample was direct) and sample_count. " +
 				"count (1-5, default 3) is the number of probes requested (echoed as count_requested) and is honoured " +
 				"(--until-direct=false, so it does not stop at the first direct pong). Required: host (a tailnet hostname). Read-only.",
 			Schema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"host":  map[string]any{"type": "string", "description": "Tailnet hostname to ping, e.g. \"lumi\"."},
+					"host":  map[string]any{"type": "string", "description": "Tailnet hostname to ping, e.g. \"host-c\"."},
 					"count": map[string]any{"type": "integer", "minimum": 1, "maximum": 5, "description": "Pings to send (default 3)."},
 				},
 				"required": []string{"host"},
@@ -150,9 +252,9 @@ func baseTools(s *Server) []tool {
 	}
 }
 
-func toolNames() []string {
+func (s *Server) toolNames() []string {
 	out := []string{}
-	for _, t := range tools(&Server{cfg: &Config{}}) {
+	for _, t := range s.toolList() {
 		out = append(out, t.Name)
 	}
 	return out

@@ -31,7 +31,7 @@ func TestWakeAuditTurnLogsWakeAction(t *testing.T) {
 		return `{"ok":true,"sent":4}`, nil
 	}
 	s.cfg.PowerEnabled = true
-	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "dry_run": false})
+	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "dry_run": false})
 	if isErr {
 		t.Fatalf("fleet_wake: %s", msg)
 	}
@@ -57,7 +57,7 @@ func TestAuditLoggedFalseOnWriteFailure(t *testing.T) {
 		return `{"ok":true,"sent":4}`, nil
 	}
 	s.cfg.PowerEnabled = true
-	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "eisen", "dry_run": false})
+	out, isErr, msg := callTool(t, s, "fleet_wake", map[string]any{"host": "host-a", "dry_run": false})
 	if isErr {
 		t.Fatalf("fleet_wake: %s", msg)
 	}
@@ -74,7 +74,7 @@ func TestShutdownGuardsNonJSONRedactsAndBounds(t *testing.T) {
 	s.relay = func(ctx context.Context, cmd, host string) (string, error) {
 		return "<html>proxy error token=super-secret-value-1234 " + strings.Repeat("A", 600) + "</html>", nil
 	}
-	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen"})
+	out, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a"})
 	if isErr {
 		t.Fatalf("dry run: %s", msg)
 	}
@@ -91,7 +91,7 @@ func TestShutdownGuardsNonJSONRedactsAndBounds(t *testing.T) {
 	if out["guards_checked"] != false || out["would_refuse"] != true {
 		t.Errorf("non-JSON guards must fail closed: %v", out)
 	}
-	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "eisen", "dry_run": false, "confirm": "eisen"}); !isErr {
+	if _, isErr, msg := callTool(t, s, "fleet_shutdown", map[string]any{"host": "host-a", "dry_run": false, "confirm": "host-a"}); !isErr {
 		t.Errorf("execute with non-JSON guards must refuse")
 	} else if strings.Contains(msg, "super-secret-value-1234") || strings.Contains(msg, "<nil>") {
 		t.Errorf("refusal leaked or nil-formatted: %q", msg)
@@ -180,19 +180,19 @@ func TestNixconfigReadTruncatesOnRuneBoundary(t *testing.T) {
 }
 
 func TestSentinelBadSettingUnitsNullAndEmpty(t *testing.T) {
-	frieren := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	relay := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /sentinel/status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:33:49Z","host":"frieren","state":"ok","reasons":[],"unit_observer":"none","failed_units":null,"jobs":{},"peers":{}}`))
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:33:49Z","host":"relay","state":"ok","reasons":[],"unit_observer":"none","failed_units":null,"jobs":{},"peers":{}}`))
 		},
 	})
-	delphi := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
+	control := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
 		"GET /status.json": func(w http.ResponseWriter, r *http.Request) {
-			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:30:12Z","host":"delphi","state":"ok","reasons":[],"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],"jobs":{},"peers":{}}`))
+			w.Write([]byte(`{"schema":1,"ts":"2026-12-24T00:30:12Z","host":"control","state":"ok","reasons":[],"unit_observer":"systemd","failed_units":[],"bad_setting_units":[],"jobs":{},"peers":{}}`))
 		},
 	})
 	s := serverWith(t, "", "", "", "", "")
-	s.cfg.SentinelURL = frieren.srv.URL + "/sentinel/status.json"
-	s.cfg.SentinelLocalURL = delphi.srv.URL + "/status.json"
+	s.cfg.SentinelURL = relay.srv.URL + "/sentinel/status.json"
+	s.cfg.SentinelLocalURL = control.srv.URL + "/status.json"
 	out, isErr, msg := callTool(t, s, "fleet_sentinel", map[string]any{"include_gatus": false})
 	if isErr {
 		t.Fatalf("fleet_sentinel: %s", msg)
@@ -200,13 +200,13 @@ func TestSentinelBadSettingUnitsNullAndEmpty(t *testing.T) {
 	raw, _ := json.Marshal(out)
 	js := string(raw)
 	hosts := out["hosts"].(map[string]any)
-	fh, _ := json.Marshal(hosts["frieren"])
-	dh, _ := json.Marshal(hosts["delphi"])
+	fh, _ := json.Marshal(hosts["relay"])
+	dh, _ := json.Marshal(hosts["control"])
 	if !strings.Contains(string(fh), `"bad_setting_units":null`) {
-		t.Errorf("frieren missing bad_setting_units must stay null: %s", string(fh))
+		t.Errorf("relay missing bad_setting_units must stay null: %s", string(fh))
 	}
 	if !strings.Contains(string(dh), `"bad_setting_units":[]`) {
-		t.Errorf("delphi explicit [] bad_setting_units lost: %s", string(dh))
+		t.Errorf("control explicit [] bad_setting_units lost: %s", string(dh))
 	}
 	if !strings.Contains(string(fh), `"failed_units":null`) || !strings.Contains(js, `"failed_units":[]`) {
 		t.Errorf("failed_units null/[] conflated")

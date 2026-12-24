@@ -19,8 +19,32 @@ jobs:
         run: test -z "$(gofmt -l .)"
       - name: go vet
         run: go vet ./...
-      - name: go test
-        run: go test ./...
+      - name: go test -race
+        run: go test -race ./...
+      - name: sanitize gate
+        run: bash scripts/check-sanitize.sh
+      - name: docs freshness
+        run: go test -run TestToolsDocsFresh ./...
+      - name: go mod tidy check
+        run: test -z "$(go mod tidy && git status --porcelain go.mod go.sum)"
+  nix:
+    name: nix (${{ matrix.system }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - system: x86_64-linux
+            runner: ubuntu-latest
+          - system: aarch64-linux
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
       - uses: cachix/install-nix-action@v30
-      - name: Nix check (Go test suite)
-        run: nix build --print-out-paths .#checks.x86_64-linux.test
+      - name: Build package and checks
+        run: |
+          nix build --print-out-paths \
+            ".#packages.${{ matrix.system }}.fleet-mcp" \
+            ".#checks.${{ matrix.system }}.test" \
+            ".#checks.${{ matrix.system }}.sanitize" \
+            ".#checks.${{ matrix.system }}.docs"
