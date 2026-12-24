@@ -326,16 +326,55 @@ func secretPathDenied(rel string) bool {
 	return false
 }
 
-var sopsMetaRe = regexp.MustCompile(`(?m)^sops:\s*$`)
+var (
+	sopsMetaRe = regexp.MustCompile(`(?m)^sops:\s*$`)
+	sopsJSONRe = regexp.MustCompile(`"sops"\s*:`)
+	sopsAESRe  = regexp.MustCompile(`ENC\[AES256_GCM,`)
+)
+
+// sopsChunkEncrypted reports whether one 4 KiB window carries sops evidence:
+// the metadata key (YAML line or JSON key) or a SOPS-AGE ciphertext value.
+func sopsChunkEncrypted(b []byte) bool {
+	return sopsMetaRe.Match(b) || sopsJSONRe.Match(b) || sopsAESRe.Match(b)
+}
 
 // sopsEncrypted is defence in depth: a file that carries a top-level `sops:`
-// metadata key is ciphertext whatever its name.
+// metadata key is ciphertext whatever its name. SOPS writes that block at the
+// BOTTOM of the document, so a head-only peek misses every encrypted file
+// larger than the window; check both the first and the last 4 KiB.
 func sopsEncrypted(b []byte) bool {
 	head := b
 	if len(head) > 4096 {
 		head = head[:4096]
 	}
-	return sopsMetaRe.Match(head)
+	if sopsChunkEncrypted(head) {
+		return true
+	}
+	if len(b) > 4096 {
+		if sopsChunkEncrypted(b[len(b)-4096:]) {
+			return true
+		}
+	}
+	return false
+}
+
+// fileSopsEncrypted is the same check against an open file without loading it
+// whole: read the first 4 KiB and (when larger) the last 4 KiB via ReadAt, so
+// the caller's file offset is untouched.
+func fileSopsEncrypted(f *os.File, size int64) bool {
+	head := make([]byte, 4096)
+	n, _ := f.ReadAt(head, 0)
+	if sopsChunkEncrypted(head[:n]) {
+		return true
+	}
+	if size > 4096 {
+		tail := make([]byte, 4096)
+		n, _ = f.ReadAt(tail, size-4096)
+		if sopsChunkEncrypted(tail[:n]) {
+			return true
+		}
+	}
+	return false
 }
 
 // confine resolves rel against the repo root, refusing traversal and any
@@ -491,17 +530,26 @@ func (s *Server) toolNixconfigRead(args json.RawMessage) (any, error) {
 		budget := readByteCap
 		truncated := false
 		for i := startLine - 1; i < end; i++ {
-			ln := lines[i]
-			if len(ln) > budget {
-				ln = ln[:budget]
-				truncated = true
-			}
-			budget -= len(ln) + 1
 			if budget <= 0 {
 				truncated = true
 				break
 			}
+			ln := lines[i]
+			lineCut := false
+			if len(ln) > budget {
+				cut := budget
+				for cut > 0 && (ln[cut]&0xC0) == 0x80 {
+					cut--
+				}
+				ln = ln[:cut]
+				lineCut = true
+			}
 			outLines = append(outLines, map[string]any{"n": i + 1, "text": ln})
+			budget -= len(ln) + 1
+			if lineCut {
+				truncated = true
+				break
+			}
 		}
 		if end < total {
 			truncated = true
@@ -567,28 +615,44 @@ func (s *Server) toolNixconfigRead(args json.RawMessage) (any, error) {
 			if ferr != nil {
 				return nil
 			}
-			defer f.Close()
-			sc := bufio.NewScanner(f)
-			sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
-			n := 0
-			for sc.Scan() {
-				n++
-				ln := sc.Text()
-				if !strings.Contains(strings.ToLower(ln), ql) {
-					continue
+			// One file at a time: close before returning so the walk cannot
+			// accumulate open descriptors across 20000 files. A file carrying
+			// sops metadata is ciphertext whatever its name, so skip it here
+			// as the read path does — head AND tail, because SOPS writes its
+			// metadata block at the bottom.
+			loopErr := func() error {
+				defer f.Close()
+				if fileSopsEncrypted(f, info.Size()) {
+					skippedSecrets++
+					return nil
 				}
-				if len(hits) >= lim {
-					truncated = true
-					return stop
+				rd := bufio.NewReader(f)
+				sc := bufio.NewScanner(rd)
+				sc.Buffer(make([]byte, 0, 64<<10), 1<<20)
+				n := 0
+				for sc.Scan() {
+					n++
+					ln := sc.Text()
+					if !strings.Contains(strings.ToLower(ln), ql) {
+						continue
+					}
+					if len(hits) >= lim {
+						truncated = true
+						return stop
+					}
+					txt, cut := truncateText(strings.TrimSpace(ln), 240)
+					hit := map[string]any{"path": r, "line": n, "text": txt, "truncated": cut}
+					hits = append(hits, hit)
+					byteBudget -= len(txt)
+					if byteBudget <= 0 {
+						truncated = true
+						return stop
+					}
 				}
-				txt, cut := truncateText(strings.TrimSpace(ln), 240)
-				hit := map[string]any{"path": r, "line": n, "text": txt, "truncated": cut}
-				hits = append(hits, hit)
-				byteBudget -= len(txt)
-				if byteBudget <= 0 {
-					truncated = true
-					return stop
-				}
+				return nil
+			}()
+			if loopErr != nil {
+				return loopErr
 			}
 			return nil
 		})

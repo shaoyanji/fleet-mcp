@@ -12,6 +12,7 @@ package main
 import (
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
@@ -258,9 +259,17 @@ func (s *Server) serveRoot(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	var req jsonRPC
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Method == "" {
-		jsonResp(w, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": "parse error"}}, http.StatusBadRequest)
+		status := http.StatusBadRequest
+		msg := "parse error"
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			status = http.StatusRequestEntityTooLarge
+			msg = "request body exceeds 1 MiB"
+		}
+		jsonResp(w, map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": -32700, "message": msg}}, status)
 		return
 	}
 	if strings.HasPrefix(req.Method, "notifications/") {
@@ -312,13 +321,16 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 			"protocolVersion": pv,
 			"capabilities":    map[string]any{"tools": map[string]any{}},
 			"serverInfo":      map[string]any{"name": "fleet-mcp", "version": version},
-			"instructions": "The nixconfig fleet server on " + s.cfg.HostName + ". Tools: fleet_hosts (inventory: hosts, roles, " +
-				"status), fleet_host (one host's full record + tailnet state), tailnet_status (peers, online, last seen), " +
+			"instructions": "The nixconfig fleet server on " + s.cfg.HostName + " (version " + version + "). Core tools: fleet_hosts (inventory: hosts, " +
+				"roles, status), fleet_host (one host's full record + tailnet state), tailnet_status (peers, online, last seen), " +
 				"tailnet_ping (tailscale ping to a host), nixconfig_status (branch, head, dirty, ahead/behind, submodule), " +
 				"nixconfig_sync (fetch, or fast-forward pull when clean), secrets_list (sops key paths, never values), " +
 				"secrets_insert (insert a key through the repo's own infra:secrets:insert:* task — commits and pushes; " +
-				"set dry_run=true to check without writing). Auth: bearer token, or the tailnet. Read the tool description " +
-				"before a mutating call; values passed to secrets_insert are never echoed back.",
+				"set dry_run=true to check without writing). Namespaced tools: mail_atlas_*, appflow_*, agent_turns_* " +
+				"(loopback upstreams, writes default dry_run=true). Fleet observability and repo introspection: fleet_sentinel, " +
+				"fleet_services, nixconfig_tasks, nixconfig_read, nixconfig_flake, nixconfig_kg, nixconfig_check, fleet_wake, " +
+				"fleet_shutdown (power tools default dry_run=true). Call tools/list for the full set. Auth: bearer token, " +
+				"or the tailnet. Read the tool description before a mutating call; secret values are never echoed back.",
 		}, nil
 	case "tools/list":
 		t := []map[string]any{}

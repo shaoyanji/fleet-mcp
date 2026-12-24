@@ -124,7 +124,7 @@ func (s *Server) fetchSentinel(name, rawURL string) map[string]any {
 	}
 	bad := v.BadSettingUnits
 	if len(bad) == 0 {
-		bad = json.RawMessage("[]")
+		bad = json.RawMessage("null")
 	}
 	queue := v.Queue
 	if len(queue) == 0 {

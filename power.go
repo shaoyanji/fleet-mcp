@@ -244,11 +244,12 @@ func (s *Server) toolFleetWake(args json.RawMessage) (any, error) {
 	res["ok"] = true
 	res["would_refuse"] = false
 	if a.WaitSeconds > 0 {
-		deadline := time.Now().Add(time.Duration(a.WaitSeconds) * time.Second)
+		start := time.Now()
+		deadline := start.Add(time.Duration(a.WaitSeconds) * time.Second)
 		for {
 			if on, _ := s.hostOnline(host); on {
 				res["status"] = "awake"
-				res["reachable_after_sec"] = int(time.Since(deadline.Add(-time.Duration(a.WaitSeconds) * time.Second)).Seconds())
+				res["reachable_after_sec"] = int(time.Since(start).Seconds())
 				break
 			}
 			if time.Now().After(deadline) {
@@ -322,25 +323,37 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 	// eisen's sessions and frieren's restic units.
 	guards := []string{}
 	guardsChecked := false
+	guardsErr := ""
 	ctx := context.Background()
 	out, gerr := s.relayCall(ctx, "guards", host)
 	if gerr != nil {
-		res["guards_checked"] = false
-		res["guards_error"] = gerr.Error()
+		guardsErr = gerr.Error()
+		res["guards_error"] = guardsErr
 	} else {
 		guardsChecked = true
 		var gdoc struct {
 			ActiveGuards []string `json:"active_guards"`
 		}
 		if jerr := json.Unmarshal([]byte(out), &gdoc); jerr != nil {
-			res["guards_checked"] = false
-			res["guards_error"] = "relay guards answer was not JSON: " + truncateStr(out, 200)
+			guardsChecked = false
+			// Never echo raw relay output unredacted or unbounded: a proxy HTML
+			// page or stray credential must not reach the caller or the error.
+			snippet := redactSecrets(strings.TrimSpace(out))
+			if len(snippet) > 180 {
+				snippet = truncateStr(snippet, 180)
+			}
+			guardsErr = truncateStr("relay guards answer was not JSON: "+snippet, 240)
+			res["guards_error"] = guardsErr
 		} else {
 			guards = gdoc.ActiveGuards
 			if guards == nil {
 				guards = []string{}
 			}
 		}
+	}
+	if guardsErr != "" {
+		guardsErr = truncateStr(redactSecrets(guardsErr), 240)
+		res["guards_error"] = guardsErr
 	}
 	res["guards_checked"] = guardsChecked
 	res["active_guards"] = guards
@@ -351,7 +364,7 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 			res["ok"] = true
 			return res, nil
 		}
-		return nil, fmt.Errorf("fleet_shutdown: %s: %v — refusing to power off a host whose active work cannot be checked", host, gerr)
+		return nil, fmt.Errorf("fleet_shutdown: %s: %s — refusing to power off a host whose active work cannot be checked", host, guardsErr)
 	}
 	if len(guards) > 0 && !a.Force {
 		res["would_refuse"] = true
@@ -368,7 +381,6 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 		res["would_run"] = "ssh frieren relay: shutdown " + host
 		return res, nil
 	}
-	before, _ := s.hostOnline(host)
 	out, rerr := s.relayCall(ctx, "shutdown", host)
 	res["relay_output"] = truncateStr(out, 300)
 	if rerr != nil {
@@ -389,7 +401,6 @@ func (s *Server) toolFleetShutdown(args json.RawMessage) (any, error) {
 		}
 		time.Sleep(5 * time.Second)
 	}
-	_ = before
 	s.audit("shutdown", host, res)
 	return res, nil
 }
@@ -407,14 +418,16 @@ func (s *Server) audit(action, host string, res map[string]any) {
 		entry["active_guards"] = g
 	}
 	line, _ := json.Marshal(entry)
+	logged := false
 	if s.cfg.PowerAuditLog != "" {
 		_ = os.MkdirAll(filepath.Dir(s.cfg.PowerAuditLog), 0o700)
 		if f, err := os.OpenFile(s.cfg.PowerAuditLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
-			_, _ = f.Write(append(line, '\n'))
-			_ = f.Close()
+			_, werr := f.Write(append(line, '\n'))
+			cerr := f.Close()
+			logged = werr == nil && cerr == nil
 		}
 	}
-	res["audit"] = map[string]any{"log": s.cfg.PowerAuditLog, "logged": true, "line": map[string]any{"action": action, "host": host, "ts": entry["ts"]}}
+	res["audit"] = map[string]any{"log": s.cfg.PowerAuditLog, "logged": logged, "line": map[string]any{"action": action, "host": host, "ts": entry["ts"]}}
 	if !s.cfg.PowerAuditTurns || s.cfg.AgentTurnsToken == "" {
 		return
 	}
@@ -428,7 +441,7 @@ func (s *Server) audit(action, host string, res map[string]any) {
 	ev := map[string]any{
 		"id": newUUID(), "ts": time.Now().UTC().Format(time.RFC3339), "source": "fleet-mcp",
 		"kind": "turn", "subject": "nixconfig:power-" + action,
-		"action": fmt.Sprintf("fleet_shutdown %s (%s)", host, outcome), "outcome": outcome,
+		"action": fmt.Sprintf("fleet_%s %s (%s)", action, host, outcome), "outcome": outcome,
 	}
 	var ans map[string]any
 	if err := s.turnsClient().send(ctx, "POST", "/v1/events", ev, &ans); err == nil {

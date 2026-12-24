@@ -321,12 +321,16 @@ func (s *Server) toolFleetHost(args json.RawMessage) (any, error) {
 		sort.Strings(names)
 		return nil, fmt.Errorf("fleet_host: no host %q in inventory.toml (known: %s)", a.Name, strings.Join(names, ", "))
 	}
-	out := map[string]any{"host": hv, "inventory_name": name}
+	hm, ok := hv.(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("fleet_host: inventory entry for %q is not a table (malformed inventory.toml)", name)
+	}
+	out := map[string]any{"host": hm, "inventory_name": name}
 	if ts, err := s.tailnet(); err == nil {
-		if p := s.joinPeer(ts, name, hv.(map[string]any)); p != nil {
+		if p := s.joinPeer(ts, name, hm); p != nil {
 			pv := peerView(p)
 			pv["present"] = true
-			pv["matched_by"] = matchBy(ts, name, hv.(map[string]any), p)
+			pv["matched_by"] = matchBy(ts, name, hm, p)
 			out["tailnet"] = pv
 		} else {
 			out["tailnet"] = map[string]any{"present": false, "note": "no tailnet peer matches this host's tailscale_ip, tailscale_hostname or name"}
@@ -563,7 +567,7 @@ func secretPaths(prefix string, v any, out *[]string) {
 		lines := strings.Split(trimmed, "\n")
 		blobLike := len(lines) > 1
 		for _, ln := range lines {
-			if !regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`).MatchString(ln) {
+			if !blobLineRe.MatchString(ln) {
 				blobLike = false
 				break
 			}
