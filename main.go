@@ -57,6 +57,13 @@ type Config struct {
 	RelayKnownHosts string
 	PowerAuditLog   string
 	PowerAuditTurns bool
+	// Agent fleet director plane (v0.5.0).
+	TmuxTmpDir          string
+	TurnsDashboardURL   string
+	AgentControlEnabled bool
+	AgentAuditLog       string
+	PaneBackoffState    string
+	IssueLedger         string
 }
 
 func envOr(k, def string) string {
@@ -79,22 +86,28 @@ func loadConfig() *Config {
 		// Loopback upstream defaults (delphi): mail-atlas nginx vhost, appflow
 		// board (bearer-gated writes), the archive API behind it, job-db-scraper,
 		// and the xs agent-turns shim.
-		MailAtlasURL:     envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
-		AppflowURL:       envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
-		AppflowAPIURL:    envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
-		JobsURL:          envOr("FLEET_JOBS_URL", "http://127.0.0.1:8101"),
-		AgentTurnsURL:    envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
-		AppflowBearer:    strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
-		AgentTurnsToken:  strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
-		SentinelURL:      envOr("FLEET_SENTINEL_URL", "https://100.97.61.65/sentinel/status.json"),
-		SentinelLocalURL: envOr("FLEET_SENTINEL_LOCAL_URL", "http://127.0.0.1/sentinel/status.json"),
-		GatusURL:         envOr("FLEET_GATUS_URL", "http://127.0.0.1:8181"),
-		PowerEnabled:     envOr("FLEET_POWER_ENABLED", "") == "true",
-		RelayTarget:      envOr("FLEET_POWER_RELAY", "devji@100.97.61.65"),
-		RelayKey:         envOr("FLEET_POWER_RELAY_KEY", "/home/devji/.config/fleet-mcp/power_key"),
-		RelayKnownHosts:  envOr("FLEET_POWER_RELAY_KNOWN_HOSTS", "/home/devji/.config/fleet-mcp/power_known_hosts"),
-		PowerAuditLog:    envOr("FLEET_POWER_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/power-audit.jsonl")),
-		PowerAuditTurns:  envOr("FLEET_POWER_AUDIT_TURNS", "") == "true",
+		MailAtlasURL:        envOr("FLEET_MAIL_ATLAS_URL", "http://127.0.0.1:8085"),
+		AppflowURL:          envOr("FLEET_APPFLOW_URL", "http://127.0.0.1:8462"),
+		AppflowAPIURL:       envOr("FLEET_APPFLOW_API_URL", "http://127.0.0.1:8080"),
+		JobsURL:             envOr("FLEET_JOBS_URL", "http://127.0.0.1:8101"),
+		AgentTurnsURL:       envOr("FLEET_AGENT_TURNS_URL", "http://127.0.0.1:8093"),
+		AppflowBearer:       strings.TrimSpace(os.Getenv("APPFLOW_BOARD_BEARER")),
+		AgentTurnsToken:     strings.TrimSpace(os.Getenv("AGENT_TURNS_TOKEN")),
+		SentinelURL:         envOr("FLEET_SENTINEL_URL", "https://100.97.61.65/sentinel/status.json"),
+		SentinelLocalURL:    envOr("FLEET_SENTINEL_LOCAL_URL", "http://127.0.0.1/sentinel/status.json"),
+		GatusURL:            envOr("FLEET_GATUS_URL", "http://127.0.0.1:8181"),
+		PowerEnabled:        envOr("FLEET_POWER_ENABLED", "") == "true",
+		RelayTarget:         envOr("FLEET_POWER_RELAY", "devji@100.97.61.65"),
+		RelayKey:            envOr("FLEET_POWER_RELAY_KEY", "/home/devji/.config/fleet-mcp/power_key"),
+		RelayKnownHosts:     envOr("FLEET_POWER_RELAY_KNOWN_HOSTS", "/home/devji/.config/fleet-mcp/power_known_hosts"),
+		PowerAuditLog:       envOr("FLEET_POWER_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/power-audit.jsonl")),
+		PowerAuditTurns:     envOr("FLEET_POWER_AUDIT_TURNS", "") == "true",
+		TmuxTmpDir:          envOr("TMUX_TMPDIR", "/run/user/1000"),
+		TurnsDashboardURL:   envOr("FLEET_TURNS_DASHBOARD_URL", "http://127.0.0.1:8099"),
+		AgentControlEnabled: envOr("FLEET_AGENT_CONTROL_ENABLED", "") == "true",
+		AgentAuditLog:       envOr("FLEET_AGENT_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/agent-audit.jsonl")),
+		PaneBackoffState:    envOr("PANE_BACKOFF_STATE", expandHome("~/.local/state/agent-panes/backoff.json")),
+		IssueLedger:         envOr("FLEET_ISSUE_LEDGER", expandHome("~/.local/state/nixconfig/issue-ledger.jsonl")),
 	}
 }
 
@@ -121,6 +134,32 @@ type Server struct {
 	// invFixture is a test seam: when set, inventory() answers from it instead
 	// of shelling out to yq (the CI runner has no yq).
 	invFixture map[string]any
+	// execFn and nowFn are test seams for the v0.5.0 director tools.
+	execFn  func(timeout time.Duration, dir string, env []string, name string, args ...string) (string, int, error)
+	nowFn   func() time.Time
+	sleepFn func(time.Duration)
+}
+
+func (s *Server) sleep(d time.Duration) {
+	if s.sleepFn != nil {
+		s.sleepFn(d)
+		return
+	}
+	time.Sleep(d)
+}
+
+func (s *Server) now() time.Time {
+	if s.nowFn != nil {
+		return s.nowFn()
+	}
+	return time.Now()
+}
+
+func (s *Server) cmd(timeout time.Duration, dir string, env []string, name string, args ...string) (string, int, error) {
+	if s.execFn != nil {
+		return s.execFn(timeout, dir, env, name, args...)
+	}
+	return run(timeout, dir, env, name, args...)
 }
 
 var tailnetRange = func() *net.IPNet {
@@ -329,7 +368,10 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 				"set dry_run=true to check without writing). Namespaced tools: mail_atlas_*, appflow_*, agent_turns_* " +
 				"(loopback upstreams, writes default dry_run=true). Fleet observability and repo introspection: fleet_sentinel, " +
 				"fleet_services, nixconfig_tasks, nixconfig_read, nixconfig_flake, nixconfig_kg, nixconfig_check, fleet_wake, " +
-				"fleet_shutdown (power tools default dry_run=true). Call tools/list for the full set. Auth: bearer token, " +
+				"fleet_shutdown (power tools default dry_run=true). Agent fleet director (v0.5.0): fleet_panes, " +
+				"fleet_pane_tail, agent_turns_queue (check_claims), agent_turns_reap, agent_turns_note_post, " +
+				"fleet_agent_dispatch, agent_hermes (mutating director tools default dry_run=true; execution needs " +
+				"FLEET_AGENT_CONTROL_ENABLED=true). Call tools/list for the full set. Auth: bearer token, " +
 				"or the tailnet. Read the tool description before a mutating call; secret values are never echoed back.",
 		}, nil
 	case "tools/list":

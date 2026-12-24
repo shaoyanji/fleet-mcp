@@ -20,7 +20,7 @@ type tool struct {
 }
 
 func tools(s *Server) []tool {
-	return append(append(baseTools(s), extraTools(s)...), v4Tools(s)...)
+	return append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...)
 }
 
 func baseTools(s *Server) []tool {

@@ -100,8 +100,8 @@ func TestExtraToolsRegistered(t *testing.T) {
 			t.Errorf("tools/list missing %s", w)
 		}
 	}
-	if len(names) != 56 {
-		t.Errorf("tools/list has %d tools, want 56", len(names))
+	if len(names) != 63 {
+		t.Errorf("tools/list has %d tools, want 63", len(names))
 	}
 }
 

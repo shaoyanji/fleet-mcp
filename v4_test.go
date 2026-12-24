@@ -61,8 +61,8 @@ func TestToolsV4Registered(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	ts := res.(map[string]any)["tools"].([]map[string]any)
-	if len(ts) != 56 {
-		t.Fatalf("tools/list = %d, want 56", len(ts))
+	if len(ts) != 63 {
+		t.Fatalf("tools/list = %d, want 63", len(ts))
 	}
 	names := map[string]bool{}
 	for _, tl := range ts {

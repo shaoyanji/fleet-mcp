@@ -1,0 +1,427 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ---- shared helpers for the v0.5.0 director plane --------------------------
+
+// flexStrings accepts a JSON string (comma-separated) or an array of strings.
+type flexStrings []string
+
+func (f *flexStrings) UnmarshalJSON(b []byte) error {
+	t := strings.TrimSpace(string(b))
+	if t == "" || t == "null" {
+		return nil
+	}
+	if t[0] == '"' {
+		var one string
+		if err := json.Unmarshal(b, &one); err != nil {
+			return err
+		}
+		for _, part := range strings.Split(one, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				*f = append(*f, p)
+			}
+		}
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal(b, &arr); err != nil {
+		return fmt.Errorf("expected a string or an array of strings")
+	}
+	*f = append(*f, arr...)
+	return nil
+}
+
+func toInt(v any) int {
+	switch t := v.(type) {
+	case float64:
+		return int(t)
+	case int:
+		return t
+	case json.Number:
+		i, _ := t.Int64()
+		return int(i)
+	case string:
+		i, _ := strconv.Atoi(t)
+		return i
+	}
+	return 0
+}
+
+// stripControls removes CR/LF and other control characters from free text so
+// a value can never inject a keystroke or a new nudge line.
+func hasControl(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
+}
+
+// ---- pane redaction --------------------------------------------------------
+
+var paneRedactPatterns = []struct {
+	re   *regexp.Regexp
+	repl string
+}{
+	{regexp.MustCompile(`(?i)((authorization|bearer|token|secret|passw(or)?d|api[_-]?key|apikey|credential)[ \t]*[=:][ \t]*)[^ \t"']+`), "${1}<redacted>"},
+	{regexp.MustCompile(`(sk|pk|rk)-[A-Za-z0-9_-]{12,}`), "<redacted-key>"},
+	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), "<redacted-gh>"},
+	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), "<redacted-gh>"},
+	{regexp.MustCompile(`xox[abprs]-[A-Za-z0-9-]{10,}`), "<redacted-slack>"},
+	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "<redacted-aws>"},
+	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "<redacted-jwt>"},
+	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "<redacted-private-key>"},
+	{regexp.MustCompile(`\b[0-9a-f]{40,}\b`), "<redacted-hex>"},
+	{regexp.MustCompile(`\b[A-Za-z0-9+/]{44,}={0,2}\b`), "<redacted-b64>"},
+}
+
+// redactPaneText applies credential redaction (registered secrets + shape
+// patterns) to any pane text before it leaves fleet-mcp.
+func redactPaneText(s string) string {
+	s = redactSecrets(s)
+	for _, p := range paneRedactPatterns {
+		s = p.re.ReplaceAllString(s, p.repl)
+	}
+	return s
+}
+
+// redactAny walks a decoded JSON value and redacts every string in place.
+func redactAny(v any) any {
+	switch t := v.(type) {
+	case string:
+		return redactPaneText(t)
+	case []any:
+		for i := range t {
+			t[i] = redactAny(t[i])
+		}
+		return t
+	case map[string]any:
+		for k := range t {
+			t[k] = redactAny(t[k])
+		}
+		return t
+	}
+	return v
+}
+
+// ---- tmux + inventory panes ------------------------------------------------
+
+func (s *Server) tmuxTmp() string {
+	if s.cfg.TmuxTmpDir != "" {
+		return s.cfg.TmuxTmpDir
+	}
+	return "/run/user/1000"
+}
+
+func (s *Server) tmux(args ...string) (string, int, error) {
+	return s.cmd(12*time.Second, "", []string{"TMUX_TMPDIR=" + s.tmuxTmp()}, "tmux", args...)
+}
+
+type paneDecl struct {
+	Session string
+	Window  int
+	Name    string
+	Agent   string
+	Host    string
+	Absent  bool
+}
+
+// paneDecls reads the compiled [panes.windows] roster from inventory.toml.
+func (s *Server) paneDecls() (string, []paneDecl, error) {
+	doc, _, err := s.inventory()
+	if err != nil {
+		return "", nil, err
+	}
+	panes := mapOf(doc, "panes")
+	if panes == nil {
+		return "", nil, fmt.Errorf("inventory has no [panes] block")
+	}
+	session := str(panes, "session")
+	out := []paneDecl{}
+	for _, raw := range listOf(panes, "windows") {
+		m, _ := raw.(map[string]any)
+		if m == nil {
+			continue
+		}
+		d := paneDecl{
+			Session: str(m, "session"),
+			Window:  toInt(m["window"]),
+			Name:    str(m, "name"),
+			Agent:   str(m, "agent"),
+			Host:    str(m, "host"),
+			Absent:  boolOf(m, "absent"),
+		}
+		if d.Session == "" {
+			d.Session = session
+		}
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Window < out[j].Window })
+	return session, out, nil
+}
+
+// liveWindows maps session:window to the live tmux window name.
+func (s *Server) liveWindows() (map[string]string, error) {
+	out, code, err := s.tmux("list-windows", "-a", "-F", "#{session_name}:#{window_index}\t#{window_name}")
+	if err != nil || code != 0 {
+		if err == nil {
+			err = fmt.Errorf("tmux exited %d", code)
+		}
+		return nil, fmt.Errorf("tmux list-windows: %w", err)
+	}
+	live := map[string]string{}
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
+		parts := strings.SplitN(ln, "\t", 2)
+		name := ""
+		if len(parts) == 2 {
+			name = parts[1]
+		}
+		live[strings.TrimSpace(parts[0])] = name
+	}
+	return live, nil
+}
+
+// resolvePane maps a declared pane name (or session:window) to a live target.
+func (s *Server) resolvePane(pane string) (target string, decl *paneDecl, valid []string, err error) {
+	session, decls, derr := s.paneDecls()
+	if derr != nil {
+		return "", nil, nil, derr
+	}
+	for i := range decls {
+		valid = append(valid, decls[i].Name)
+	}
+	live, lerr := s.liveWindows()
+	if lerr != nil {
+		return "", nil, valid, lerr
+	}
+	for i := range decls {
+		if strings.EqualFold(decls[i].Name, pane) {
+			t := fmt.Sprintf("%s:%d", decls[i].Session, decls[i].Window)
+			if _, ok := live[t]; !ok {
+				return "", nil, valid, fmt.Errorf("pane %q is declared at %s but no live tmux window answers there (INVALID_REQUEST); live windows: %s",
+					pane, t, strings.Join(sortedKeys(live), ", "))
+			}
+			return t, &decls[i], valid, nil
+		}
+	}
+	if liveTargetRe.MatchString(pane) {
+		if _, ok := live[pane]; ok {
+			return pane, nil, valid, nil
+		}
+	}
+	_ = session
+	return "", nil, valid, fmt.Errorf("unknown pane %q (INVALID_REQUEST); declared panes: %s; live targets: %s",
+		pane, strings.Join(valid, ", "), strings.Join(sortedKeys(live), ", "))
+}
+
+var liveTargetRe = regexp.MustCompile(`^[A-Za-z0-9_-]+:[0-9]+$`)
+
+func sortedKeys(m map[string]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ---- backoff state ---------------------------------------------------------
+
+type backoffEntry struct {
+	Level int   `json:"level"`
+	Last  int64 `json:"last"`
+}
+
+func fibAt(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	a, b := 1, 2
+	for i := 1; i < n; i++ {
+		a, b = b, a+b
+	}
+	return a
+}
+
+func (s *Server) backoffState() map[string]backoffEntry {
+	out := map[string]backoffEntry{}
+	path := s.cfg.PaneBackoffState
+	if path == "" {
+		return out
+	}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return out
+	}
+	_ = json.Unmarshal(b, &out)
+	return out
+}
+
+func backoffStatus(entry backoffEntry, has bool, now time.Time) map[string]any {
+	level := 0
+	var last int64
+	if has {
+		level = entry.Level
+		last = entry.Last
+	}
+	wait := 30 * fibAt(level)
+	remaining := 0
+	if has && last > 0 {
+		remaining = wait - int(now.Unix()-last)
+	}
+	if remaining < 0 {
+		remaining = 0
+	}
+	return map[string]any{
+		"level": level, "wait_s": wait, "remaining_s": remaining, "due": remaining == 0,
+	}
+}
+
+// ---- fleet_panes -----------------------------------------------------------
+
+func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
+	var a struct {
+		Hosts          flexStrings `json:"hosts"`
+		LocalOnly      bool        `json:"local_only"`
+		IncludeOffline bool        `json:"include_offline"`
+		TailLines      int         `json:"tail_lines"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, fmt.Errorf("fleet_panes: %w", err)
+	}
+	for _, h := range a.Hosts {
+		if err := checkText("host", h, 100); err != nil {
+			return nil, fmt.Errorf("fleet_panes: %w", err)
+		}
+	}
+	tail := a.TailLines
+	if tail <= 0 {
+		tail = 6
+	}
+	if tail > 20 {
+		tail = 20
+	}
+	script := filepath.Join(s.cfg.RepoDir, "scripts", "task", "fleetpane.sh")
+	argv := []string{script, "--json", "--no-color"}
+	if len(a.Hosts) > 0 {
+		argv = append(argv, "--hosts", strings.Join(a.Hosts, ","))
+	}
+	if a.LocalOnly {
+		argv = append(argv, "--local-only")
+	}
+	if a.IncludeOffline {
+		argv = append(argv, "--all")
+	}
+	argv = append(argv, "--tail", strconv.Itoa(tail))
+	env := []string{"TMUX_TMPDIR=" + s.tmuxTmp()}
+	out, code, err := s.cmd(50*time.Second, s.cfg.RepoDir, env, "bash", argv...)
+	if err != nil && code != 1 {
+		return nil, fmt.Errorf("fleet_panes: fleetpane.sh failed (exit %d): %s", code, redactPaneText(truncateStr(err.Error(), 240)))
+	}
+	var doc map[string]any
+	if jerr := json.Unmarshal([]byte(out), &doc); jerr != nil {
+		return nil, fmt.Errorf("fleet_panes: fleetpane.sh answered non-JSON (exit %d): %s", code, redactPaneText(truncateStr(out, 240)))
+	}
+	doc = redactAny(doc).(map[string]any)
+	now := s.now()
+	backoff := s.backoffState()
+	enriched := 0
+	roster, _ := doc["roster"].(map[string]any)
+	if roster != nil {
+		rows, _ := roster["rows"].([]any)
+		for _, raw := range rows {
+			row, _ := raw.(map[string]any)
+			if row == nil {
+				continue
+			}
+			session := str(row, "session")
+			if session == "" {
+				_, decls, _ := s.paneDecls()
+				for _, d := range decls {
+					if d.Name == str(row, "name") {
+						session = d.Session
+					}
+				}
+			}
+			key := session + ":" + str(row, "window")
+			be, ok := backoff[key]
+			bo := backoffStatus(be, ok, now)
+			row["backoff"] = bo
+			st := str(row, "state")
+			eligible := (st == "IDLE" || st == "NEW") && bo["due"] == true && st != "ABSENT"
+			row["eligible_for_dispatch"] = eligible
+			enriched++
+		}
+	}
+	doc["read_only"] = true
+	doc["backoff_file"] = s.cfg.PaneBackoffState
+	doc["roster_enriched"] = enriched
+	doc["tail_lines"] = tail
+	return doc, nil
+}
+
+// ---- fleet_pane_tail -------------------------------------------------------
+
+const paneTailByteCap = 16 << 10
+
+func (s *Server) toolFleetPaneTail(args json.RawMessage) (any, error) {
+	var a struct {
+		Pane  string `json:"pane"`
+		Lines int    `json:"lines"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, fmt.Errorf("fleet_pane_tail: %w", err)
+	}
+	pane := strings.TrimSpace(a.Pane)
+	if pane == "" || hasControl(pane) {
+		return nil, fmt.Errorf("fleet_pane_tail: pane is required (a declared pane name or session:window)")
+	}
+	lines, _ := clampInt(a.Lines, 50, 200)
+	target, decl, valid, err := s.resolvePane(pane)
+	if err != nil {
+		return nil, fmt.Errorf("fleet_pane_tail: %w", err)
+	}
+	out, code, cerr := s.tmux("capture-pane", "-p", "-S", "-"+strconv.Itoa(lines), "-t", target)
+	if cerr != nil || code != 0 {
+		if cerr == nil {
+			cerr = fmt.Errorf("tmux exited %d", code)
+		}
+		return nil, fmt.Errorf("fleet_pane_tail: capture %s failed: %s", target, redactPaneText(truncateStr(cerr.Error(), 200)))
+	}
+	text := redactPaneText(out)
+	truncated := false
+	if len(text) > paneTailByteCap {
+		cut := paneTailByteCap
+		for cut > 0 && (text[cut]&0xC0) == 0x80 {
+			cut--
+		}
+		text = text[:cut]
+		truncated = true
+	}
+	res := map[string]any{
+		"ok": true, "pane": pane, "target": target, "lines": lines,
+		"text": text, "bytes": len(text), "byte_cap": paneTailByteCap, "truncated": truncated,
+		"read_only": true,
+	}
+	if decl != nil {
+		res["declared"] = map[string]any{"name": decl.Name, "agent": decl.Agent, "host": decl.Host, "window": decl.Window}
+	}
+	res["valid_panes"] = valid
+	return res, nil
+}
