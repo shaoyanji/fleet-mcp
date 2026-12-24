@@ -69,12 +69,12 @@ func v5Tools(s *Server) []tool {
 				"TRUE: returns candidates with age_min, evidence_ts, evidence_subj and the would_post payloads. " +
 				"dry_run=false (requires FLEET_AGENT_CONTROL_ENABLED=true and AGENT_TURNS_TOKEN) posts one closing " +
 				"done turn per subject. Inputs: cutoff_minutes, kinds (default [\"in_progress\"]), subjects (subset " +
-				"filter), source (default fleet-mcp-director). Mutating: pass dry_run=false to post.",
+				"filter), source (default fleet-director). Mutating: pass dry_run=false to post.",
 			Schema: obj(map[string]any{
 				"cutoff_minutes": pInt("Minimum age in minutes, >= 15 (default 60)."),
 				"kinds":          pStrArr("Outcomes to consider (default [\"in_progress\"])."),
 				"subjects":       pStrArr("Only these subject ids (optional)."),
-				"source":         pStr("Source for closing turns (default fleet-mcp-director)."),
+				"source":         pStr("Source for closing turns (default fleet-director)."),
 				"dry_run":        pBool("Dry run: list candidates and post nothing (default true)."),
 			}),
 			Run: s.toolTurnsReap,
@@ -108,7 +108,8 @@ func v5Tools(s *Server) []tool {
 			Name: "fleet_agent_dispatch",
 			Desc: "Assign one order to one agent pane through the canonical xs + pane-nudge protocol. ALWAYS runs " +
 				"pre-flight guards: pane must be a declared lane and live in tmux; pane-modal / pane-busy (from the " +
-				"tail); backoff-active (pane backoff not due); claim-conflict (a live xs turn holds a claimed path or " +
+				"tail); backoff-active (pane backoff not due); lane-claimed-stall (quiet pane still owns a live in_progress " +
+				"turn); claim-conflict (a live xs turn holds a claimed path or " +
 				"the same subject); nudge_only requires the subject to exist on xs; control-disabled when " +
 				"FLEET_AGENT_CONTROL_ENABLED is not true. force=true overrides ONLY pane-busy/pane-modal/backoff — " +
 				"never a missing pane, control-disabled, or claim conflicts unless allow_claim_overlap=true. dry_run " +

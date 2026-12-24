@@ -37,6 +37,7 @@ type tmuxStub struct {
 	tail    map[string]string
 	loadBuf string
 	failOn  string
+	fixture string
 }
 
 func newDirectorServer(t *testing.T, turnsURL string) (*Server, *tmuxStub) {
@@ -91,6 +92,9 @@ func newDirectorServer(t *testing.T, turnsURL string) (*Server, *tmuxStub) {
 			return "", 0, nil
 		case "bash":
 			if len(args) > 0 && strings.HasSuffix(args[0], "fleetpane.sh") {
+				if stub.fixture != "" {
+					return stub.fixture, 0, nil
+				}
 				return fleetpaneFixture, 0, nil
 			}
 			return "", 0, nil

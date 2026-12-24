@@ -40,6 +40,7 @@ func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []st
 	}
 	// probe the pane tail for a modal prompt or active work
 	tail, code, err := s.tmux("capture-pane", "-p", "-S", "-20", "-t", d.Target)
+	paneBusyOrModal := false
 	if err != nil || code != 0 {
 		guards = append(guards, "pane-unreadable")
 		if err == nil {
@@ -50,11 +51,13 @@ func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []st
 		txt := tail
 		switch {
 		case paneModalRe.MatchString(txt):
+			paneBusyOrModal = true
 			if !d.Force {
 				guards = append(guards, "pane-modal")
 				reason = "pane-modal: the pane is showing a prompt that waits for a human"
 			}
 		case paneBusyRe.MatchString(txt):
+			paneBusyOrModal = true
 			if !d.Force {
 				guards = append(guards, "pane-busy")
 				reason = "pane-busy: the agent is working"
@@ -123,6 +126,24 @@ func (s *Server) dispatchPreflight(d dispatchGuard, decl *paneDecl) (guards []st
 			guards = append(guards, "claim-conflict")
 			if reason == "" {
 				reason = "claim-conflict: a live xs turn holds one of the requested claims"
+			}
+		}
+		// Shared eligibility rule: a quiet lane that still owns a live
+		// in_progress turn is a real stall (claimed-stall), not idle-prompt.
+		if decl != nil && !paneBusyOrModal && !d.Force {
+			for _, e := range live {
+				if evKind(e) != "in_progress" {
+					continue
+				}
+				src := evStr(e, "source")
+				if src != decl.Name && src != decl.Agent {
+					continue
+				}
+				guards = append(guards, "lane-claimed-stall")
+				if reason == "" {
+					reason = "lane-claimed-stall: the pane is quiet but still holds a live in_progress turn on xs"
+				}
+				break
 			}
 		}
 	}

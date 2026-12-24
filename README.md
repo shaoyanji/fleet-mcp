@@ -176,3 +176,20 @@ v0.6.0 adds the first dendritic harness slice, `fleet_tree` (64th tool, read-onl
 | tool | what |
 | --- | --- |
 | `fleet_tree` | one tree assembled server-side: branches = compiled inventory hosts (+ tailnet online), twigs = pane roster lanes + live tmux windows (+ backoff at depth 3), leaves = newest unresolved agent turn per subject from the xs ledger and the sentinel self/peer state. Bounds: `depth` 1-3 (default 2), `limit` 1-100 (default 30, also the work rows per host cap), `stale_days` 1-90, optional `hosts`. `truncated=true` when a bound cuts rows; `sources` names any unreachable input; every string is redacted and nothing is written. Design notes: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). |
+
+## v0.6.1 — director polish and intent parity (64 tools)
+
+- `fleet_panes` hydrates `xs` and `roster.rows[].claim` / `newest` directly in
+  Go from the agent-turns client (`GET /v1/events`), the same source
+  `agent_turns_queue` reads. It no longer runs the external `os xs` CLI or
+  needs `XS_TURNS_URL`; `xs.state` is `ok` when the client answers.
+- One dispatch-eligibility rule is shared by `fleet_panes` and
+  `fleet_agent_dispatch`: a declared lane is eligible when it is not ABSENT,
+  BUSY, MODAL, DEAD, MISSING or UNREAD, backoff is due, and no live in_progress
+  turn on xs belongs to the lane. A quiet lane without a claim is an idle
+  prompt (`stall_kind: "idle-prompt"`); a quiet lane that still owns a live
+  claim is `claimed-stall` and triggers the `lane-claimed-stall` guard.
+- `agent_turns_reap` and `fleet_agent_dispatch` default to the one canonical
+  source `fleet-director`, declared in nixconfig `flake/intents.nix`.
+- `FLEET_POWER_ENABLED` is now a typed NixOS option
+  `services.fleetMcp.powerEnabled` (default `false`).

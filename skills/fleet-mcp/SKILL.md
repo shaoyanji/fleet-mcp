@@ -12,7 +12,10 @@ description: Use when you need live fleet facts, nixconfig tree reads, agent-pan
 - Use `fleet_tree` first for "who is working on what, across which machines":
   one bounded read of host -> lanes -> running work and sentinel state.
 - Use it to read or post Agent Turns, inspect agent panes, or hand a task to a
-  lane (`fleet_agent_dispatch`, `agent_hermes`).
+  lane (`fleet_agent_dispatch`, `agent_hermes`). `fleet_panes` reads xs claims
+  directly from the agent-turns API and uses the same dispatch-eligibility rule
+  as `fleet_agent_dispatch` (unclaimed quiet lane = idle prompt; claimed quiet
+  lane = claimed-stall).
 - Do not use it for secret values (`secrets_list` returns key paths only).
 - Prefer a read tool before a mutating tool. Use the narrowest filter.
 

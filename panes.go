@@ -300,6 +300,84 @@ func backoffStatus(entry backoffEntry, has bool, now time.Time) map[string]any {
 	}
 }
 
+// ---- dispatch eligibility (shared with fleet_agent_dispatch) ---------------
+
+// laneEligible is the ONE dispatch-eligibility rule: a declared lane is
+// dispatch-eligible when it is not ABSENT/BUSY/MODAL/DEAD, backoff is due and
+// no live in_progress turn on xs belongs to the lane. STALL/SHELL at an empty
+// prompt is an idle prompt, not a stall, unless a live claim names the lane.
+func laneEligible(state string, backoffDue, claimed bool) bool {
+	if backoffDue == false || claimed {
+		return false
+	}
+	switch strings.ToUpper(state) {
+	case "IDLE", "NEW", "STALL", "SHELL":
+		return true
+	}
+	return false
+}
+
+// fleetPaneTurns hydrates the xs view of fleet_panes directly from the
+// agent-turns client (the same GET /v1/events agent_turns_queue reads). It
+// removes the dependency on the `os xs` CLI and its XS_TURNS_URL/token env.
+func (s *Server) fleetPaneTurns(now time.Time) (state, meta string, live []map[string]any, claimByAgent, newestByAgent map[string]string) {
+	claimByAgent = map[string]string{}
+	newestByAgent = map[string]string{}
+	live = []map[string]any{}
+	events, _, err := s.fetchTurnEvents(200, "", "")
+	if err != nil {
+		return "unavailable:no-answer", "", live, claimByAgent, newestByAgent
+	}
+	seenSubj := map[string]bool{}
+	seenAgent := map[string]bool{}
+	for _, e := range events {
+		src := evStr(e, "source")
+		if src != "" && !seenAgent[src] {
+			seenAgent[src] = true
+			ts := evStr(e, "ts")
+			hhmm := ""
+			if len(ts) >= 16 {
+				hhmm = ts[11:16]
+			}
+			newestByAgent[src] = strings.TrimSpace(hhmm + " " + evKind(e))
+		}
+		subj := evStr(e, "subject")
+		if seenSubj[subj] {
+			continue
+		}
+		seenSubj[subj] = true
+		switch evKind(e) {
+		case "in_progress", "blocked", "failed":
+		default:
+			continue
+		}
+		ts := evStr(e, "ts")
+		age := 0
+		if t, perr := time.Parse(time.RFC3339, ts); perr == nil {
+			age = int(now.Sub(t).Seconds())
+			if age < 0 {
+				age = 0
+			}
+		}
+		freshness := "live"
+		if age > 45*60 {
+			freshness = "stale"
+		}
+		if src != "" {
+			if _, ok := claimByAgent[src]; !ok {
+				claimByAgent[src] = subj
+			}
+		}
+		live = append(live, map[string]any{
+			"ts": ts, "age_s": age, "outcome": evKind(e), "source": src,
+			"subject": subj, "rationale": clipText(evStr(e, "rationale"), 60),
+			"freshness": freshness,
+		})
+	}
+	meta = fmt.Sprintf("%d live / %d events", len(live), len(events))
+	return "ok", meta, live, claimByAgent, newestByAgent
+}
+
 // ---- fleet_panes -----------------------------------------------------------
 
 func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
@@ -345,9 +423,10 @@ func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
 	if jerr := json.Unmarshal([]byte(out), &doc); jerr != nil {
 		return nil, fmt.Errorf("fleet_panes: fleetpane.sh answered non-JSON (exit %d): %s", code, redactPaneText(truncateStr(out, 240)))
 	}
-	doc = redactAny(doc).(map[string]any)
 	now := s.now()
 	backoff := s.backoffState()
+	xsState, xsMeta, xsLive, claimByAgent, newestByAgent := s.fleetPaneTurns(now)
+	doc["xs"] = map[string]any{"state": xsState, "meta": xsMeta, "live": xsLive}
 	enriched := 0
 	roster, _ := doc["roster"].(map[string]any)
 	if roster != nil {
@@ -366,16 +445,37 @@ func (s *Server) toolFleetPanes(args json.RawMessage) (any, error) {
 					}
 				}
 			}
+			agent := str(row, "agent")
+			claimed := false
+			if agent != "" {
+				if c := claimByAgent[agent]; c != "" {
+					row["claim"] = c
+					claimed = true
+				}
+				if n := newestByAgent[agent]; n != "" {
+					row["newest"] = n
+				}
+			}
 			key := session + ":" + str(row, "window")
 			be, ok := backoff[key]
 			bo := backoffStatus(be, ok, now)
 			row["backoff"] = bo
 			st := str(row, "state")
-			eligible := (st == "IDLE" || st == "NEW") && bo["due"] == true && st != "ABSENT"
-			row["eligible_for_dispatch"] = eligible
+			due, _ := bo["due"].(bool)
+			row["eligible_for_dispatch"] = laneEligible(st, due, claimed)
+			row["claimed_on_xs"] = claimed
+			switch strings.ToUpper(st) {
+			case "STALL", "SHELL":
+				if claimed {
+					row["stall_kind"] = "claimed-stall"
+				} else {
+					row["stall_kind"] = "idle-prompt"
+				}
+			}
 			enriched++
 		}
 	}
+	doc = redactAny(doc).(map[string]any)
 	doc["read_only"] = true
 	doc["backoff_file"] = s.cfg.PaneBackoffState
 	doc["roster_enriched"] = enriched

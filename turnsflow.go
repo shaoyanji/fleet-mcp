@@ -666,7 +666,7 @@ func (s *Server) toolTurnsReap(args json.RawMessage) (any, error) {
 	}
 	src := strings.TrimSpace(a.Source)
 	if src == "" {
-		src = "fleet-mcp-director"
+		src = "fleet-director"
 	}
 	if !turnSourceRe.MatchString(src) {
 		return nil, fmt.Errorf("agent_turns_reap: source must be letters, digits, . _ - (max 64)")
