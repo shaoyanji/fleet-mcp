@@ -19,6 +19,7 @@ patterns=(
   'mataroa'
   '\b(frieren|burgernas|eisen|delphi)\b'
   '\b(freebuff|devin-local|lumi-devin|vera-free-pi)\b'
+  '\b(clanker|hoody-twin|nl-ams04)\b'
 )
 
 files=()
