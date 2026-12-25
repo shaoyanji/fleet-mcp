@@ -140,8 +140,9 @@ Endpoints:
 | `turns` | 9 | `agent_turns_*` and `agent_hermes` |
 | `mail` | 19 | `mail_atlas_*` archive reads and decisions |
 | `appflow` | 15 | `appflow_*` pipeline and postings |
+| `sandbox` | 5 | allowlisted offload hosts: exec, status, logs, cancel |
 
-65 tools total: 45 read-only, 20 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
+70 tools total: 48 read-only, 22 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
 
 ## Environment variables
 
@@ -185,6 +186,11 @@ Endpoints:
 | `PANE_BACKOFF_STATE` | `~/.local/state/agent-panes/backoff.json` | Pane backoff state |
 | `FLEET_ISSUE_LEDGER` | `~/.local/state/nixconfig/issue-ledger.jsonl` | Issue ledger |
 | `FLEET_LEASE_STATE` | `~/.local/state/fleet-mcp/leases.json` | Lease store |
+| `SANDBOX_HOSTS` | built-in allowlist | Comma-separated sandbox allowlist (`name` or `name:port`) |
+| `SANDBOX_AUDIT_LOG` | `~/.local/state/fleet-mcp/sandbox-audit.jsonl` | Sandbox audit log |
+| `SANDBOX_CLANKER_URL` | `http://127.0.0.1:8467` | Local runner HTTP API base |
+| `SANDBOX_CLANKER_TOKEN` | `CLANKER_RUNNER_ADMIN_TOKEN` | Runner API write bearer |
+| `SANDBOX_GH_CODESPACE` | empty | Optional codespace name for a `gh` host |
 
 ## Safety model
 

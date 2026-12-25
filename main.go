@@ -85,6 +85,12 @@ type Config struct {
 	IssueLedger         string
 	// Dendritic harness slice 2 (v0.7.0): lease state file.
 	LeaseState string
+	// Sandbox toolset: allowlisted offload hosts and its transports/audit.
+	SandboxHosts        []string
+	SandboxAuditLog     string
+	SandboxClankerURL   string
+	SandboxClankerToken string
+	SandboxGHCodeSpace  string
 }
 
 func envOr(k, def string) string {
@@ -156,6 +162,11 @@ func loadConfig() *Config {
 		PaneBackoffState:    envOr("PANE_BACKOFF_STATE", expandHome("~/.local/state/agent-panes/backoff.json")),
 		IssueLedger:         envOr("FLEET_ISSUE_LEDGER", expandHome("~/.local/state/nixconfig/issue-ledger.jsonl")),
 		LeaseState:          envOr("FLEET_LEASE_STATE", expandHome("~/.local/state/fleet-mcp/leases.json")),
+		SandboxHosts:        envCSV("SANDBOX_HOSTS"),
+		SandboxAuditLog:     envOr("SANDBOX_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/sandbox-audit.jsonl")),
+		SandboxClankerURL:   envOr("SANDBOX_CLANKER_URL", "http://127.0.0.1:8467"),
+		SandboxClankerToken: envOr("SANDBOX_CLANKER_TOKEN", strings.TrimSpace(os.Getenv("CLANKER_RUNNER_ADMIN_TOKEN"))),
+		SandboxGHCodeSpace:  strings.TrimSpace(os.Getenv("SANDBOX_GH_CODESPACE")),
 	}
 }
 
@@ -186,6 +197,13 @@ type Server struct {
 	execFn  func(timeout time.Duration, dir string, env []string, name string, args ...string) (string, int, error)
 	nowFn   func() time.Time
 	sleepFn func(time.Duration)
+	// sandboxSSH, sandboxGH and sandboxReach are test seams for the sandbox
+	// toolset transports; nil means the real ssh / gh / probe.
+	sandboxSSH   func(ctx context.Context, host sandboxHost, command string) (string, string, int, error)
+	sandboxGH    func(ctx context.Context, codespace, command string) (string, string, int, error)
+	sandboxReach func(ctx context.Context, host sandboxHost) (bool, string)
+	sbOnce       sync.Once
+	sb           *sandboxManager
 }
 
 func (s *Server) sleep(d time.Duration) {

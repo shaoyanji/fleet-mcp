@@ -20,7 +20,7 @@ type tool struct {
 }
 
 // allToolsets is the fixed toolset order (FLEET_TOOLSETS, comma list).
-var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow"}
+var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow", "sandbox"}
 
 // mutatingTools is the exact set of tools that can change state. They are
 // hidden at registration time when FLEET_READONLY=true.
@@ -32,6 +32,7 @@ var mutatingTools = map[string]bool{
 	"agent_turns_post": true, "agent_turns_reap": true, "agent_turns_note_post": true,
 	"agent_hermes": true, "fleet_agent_dispatch": true,
 	"fleet_wake": true, "fleet_shutdown": true, "fleet_lease": true,
+	"sandbox_exec": true, "sandbox_cancel": true,
 }
 
 // toolsetOf maps every registered tool to its toolset.
@@ -47,6 +48,8 @@ func toolsetOf(name string) string {
 		return "panes"
 	case "fleet_lease":
 		return "leases"
+	case "sandbox_hosts", "sandbox_exec", "sandbox_status", "sandbox_logs", "sandbox_cancel":
+		return "sandbox"
 	case "mail_atlas_overview", "mail_atlas_next", "mail_atlas_search", "mail_atlas_message", "mail_atlas_thread", "mail_atlas_taxonomy", "mail_atlas_analytics", "mail_atlas_senders", "mail_atlas_newsletters", "mail_atlas_boxes", "mail_atlas_views", "mail_atlas_actions", "mail_atlas_commands", "mail_atlas_act", "mail_atlas_box_set", "mail_atlas_close", "mail_atlas_command", "mail_atlas_view_save", "mail_atlas_view_delete":
 		return "mail"
 	case "appflow_applications", "appflow_search", "appflow_pipeline", "appflow_application", "appflow_application_mail", "appflow_discovered", "appflow_analytics", "appflow_employer_check", "appflow_postings", "appflow_posting", "appflow_posting_stats", "appflow_update", "appflow_upsert", "appflow_link", "appflow_unlink":
@@ -60,7 +63,7 @@ func toolsetOf(name string) string {
 }
 
 func toolCatalog(s *Server) []tool {
-	return append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...)
+	return append(append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...), sandboxTools(s)...)
 }
 
 // activeToolsets resolves FLEET_TOOLSETS (default all). Unknown names are

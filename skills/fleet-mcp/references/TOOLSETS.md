@@ -1,4 +1,4 @@
-# Toolsets and tool map (65 tools)
+# Toolsets and tool map (70 tools)
 
 `FLEET_TOOLSETS` selects a comma-separated subset; default `all`.
 `FLEET_READONLY=true` hides all mutating tools (marked *mutating*).
@@ -53,6 +53,12 @@ Read: `appflow_applications`, `appflow_search`, `appflow_pipeline`,
 
 Mutating: `appflow_update`, `appflow_upsert`, `appflow_link`,
 `appflow_unlink`.
+
+## sandbox (5)
+
+`sandbox_hosts`, `sandbox_status`, `sandbox_logs`, `sandbox_exec`
+*(mutating)*, `sandbox_cancel` *(mutating)*. Host allowlist from
+`SANDBOX_HOSTS`; commands default to `dry_run=true` and are audited.
 
 ## Workflow shortcuts
 
