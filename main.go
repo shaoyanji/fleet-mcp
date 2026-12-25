@@ -86,11 +86,12 @@ type Config struct {
 	// Dendritic harness slice 2 (v0.7.0): lease state file.
 	LeaseState string
 	// Sandbox toolset: allowlisted offload hosts and its transports/audit.
-	SandboxHosts        []string
-	SandboxAuditLog     string
-	SandboxClankerURL   string
-	SandboxClankerToken string
-	SandboxGHCodeSpace  string
+	SandboxHosts       []string
+	SandboxAuditLog    string
+	SandboxHTTPHost    string
+	SandboxHTTPURL     string
+	SandboxHTTPToken   string
+	SandboxGHCodeSpace string
 }
 
 func envOr(k, def string) string {
@@ -164,8 +165,9 @@ func loadConfig() *Config {
 		LeaseState:          envOr("FLEET_LEASE_STATE", expandHome("~/.local/state/fleet-mcp/leases.json")),
 		SandboxHosts:        envCSV("SANDBOX_HOSTS"),
 		SandboxAuditLog:     envOr("SANDBOX_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/sandbox-audit.jsonl")),
-		SandboxClankerURL:   envOr("SANDBOX_CLANKER_URL", "http://127.0.0.1:8467"),
-		SandboxClankerToken: envOr("SANDBOX_CLANKER_TOKEN", strings.TrimSpace(os.Getenv("CLANKER_RUNNER_ADMIN_TOKEN"))),
+		SandboxHTTPHost:     strings.TrimSpace(os.Getenv("SANDBOX_HTTP_HOST")),
+		SandboxHTTPURL:      envOr("SANDBOX_HTTP_URL", "http://127.0.0.1:8467"),
+		SandboxHTTPToken:    strings.TrimSpace(os.Getenv("SANDBOX_HTTP_TOKEN")),
 		SandboxGHCodeSpace:  strings.TrimSpace(os.Getenv("SANDBOX_GH_CODESPACE")),
 	}
 }

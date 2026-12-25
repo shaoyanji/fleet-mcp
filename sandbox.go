@@ -26,36 +26,33 @@ import (
 
 // ---- sandbox toolset ------------------------------------------------------
 
-// defaultSandboxHosts is the allowlist used when SANDBOX_HOSTS is unset. The
-// first host is reached through the local clanker-runner HTTP API; the rest
-// are SSH offload hosts. An optional codespace host joins when
-// SANDBOX_GH_CODESPACE is configured. SANDBOX_HOSTS replaces this list.
-var defaultSandboxHosts = []string{"clanker", "vera:22", "hoody-twin:22", "nl-ams04:27201"}
+// The sandbox allowlist is configuration, never baked into the binary: set
+// SANDBOX_HOSTS to a comma-separated list of host[:port] entries. A host whose
+// name equals SANDBOX_HTTP_HOST is reached through the local HTTP runner
+// (SANDBOX_HTTP_URL); every other host is an SSH offload host. An optional
+// codespace host joins when SANDBOX_GH_CODESPACE is configured.
 
 type sandboxHost struct {
 	Name      string
-	Transport string // clanker | ssh | gh-codespace
+	Transport string // http | ssh | gh-codespace
 	Port      int
 }
 
 var (
-	sandboxHostRe    = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
-	sandboxCwdRe     = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,1000}$`)
-	sandboxClankerMu sync.Mutex
+	sandboxHostRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
+	sandboxCwdRe    = regexp.MustCompile(`^[^\x00-\x1f\x7f]{0,1000}$`)
+	sandboxRunnerMu sync.Mutex
 )
 
 // sandboxHosts resolves the allowlist from config (SANDBOX_HOSTS) or defaults.
 func (s *Server) sandboxHosts() ([]sandboxHost, error) {
 	raw := []string{}
+	gh := ""
+	httpHost := ""
 	if s.cfg != nil {
 		raw = s.cfg.SandboxHosts
-	}
-	if len(raw) == 0 {
-		raw = append(raw, defaultSandboxHosts...)
-	}
-	gh := ""
-	if s.cfg != nil {
 		gh = strings.TrimSpace(s.cfg.SandboxGHCodeSpace)
+		httpHost = strings.ToLower(strings.TrimSpace(s.cfg.SandboxHTTPHost))
 	}
 	seen := map[string]bool{}
 	out := []sandboxHost{}
@@ -76,8 +73,8 @@ func (s *Server) sandboxHosts() ([]sandboxHost, error) {
 		}
 		seen[name] = true
 		h := sandboxHost{Name: name, Transport: "ssh", Port: 22}
-		if name == "clanker" {
-			h.Transport = "clanker"
+		if httpHost != "" && name == httpHost {
+			h.Transport = "http"
 			h.Port = 0
 		} else if name == "gh" && gh != "" {
 			h.Transport = "gh-codespace"
@@ -118,6 +115,9 @@ func (s *Server) sandboxHost(name string) (sandboxHost, error) {
 			return h, nil
 		}
 	}
+	if len(hosts) == 0 {
+		return sandboxHost{}, errors.New("sandbox: no hosts configured — set SANDBOX_HOSTS to a comma-separated host[:port] list")
+	}
 	names := make([]string, 0, len(hosts))
 	for _, h := range hosts {
 		names = append(names, h.Name)
@@ -125,18 +125,18 @@ func (s *Server) sandboxHost(name string) (sandboxHost, error) {
 	return sandboxHost{}, fmt.Errorf("sandbox: host %q is not in the allowlist (configured: %s)", name, strings.Join(names, ", "))
 }
 
-func (s *Server) sandboxClankerBase() string {
-	if s.cfg != nil && strings.TrimSpace(s.cfg.SandboxClankerURL) != "" {
-		return strings.TrimRight(strings.TrimSpace(s.cfg.SandboxClankerURL), "/")
+func (s *Server) sandboxHTTPBase() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.SandboxHTTPURL) != "" {
+		return strings.TrimRight(strings.TrimSpace(s.cfg.SandboxHTTPURL), "/")
 	}
 	return "http://127.0.0.1:8467"
 }
 
-func (s *Server) sandboxClankerToken() string {
-	if s.cfg != nil && strings.TrimSpace(s.cfg.SandboxClankerToken) != "" {
-		return strings.TrimSpace(s.cfg.SandboxClankerToken)
+func (s *Server) sandboxHTTPToken() string {
+	if s.cfg != nil && strings.TrimSpace(s.cfg.SandboxHTTPToken) != "" {
+		return strings.TrimSpace(s.cfg.SandboxHTTPToken)
 	}
-	return strings.TrimSpace(os.Getenv("CLANKER_RUNNER_ADMIN_TOKEN"))
+	return ""
 }
 
 func (s *Server) sandboxAuditPath() string {
@@ -221,8 +221,8 @@ func (s *Server) appendSandboxAudit(rec sandboxAuditRecord) {
 	if err != nil {
 		return
 	}
-	sandboxClankerMu.Lock()
-	defer sandboxClankerMu.Unlock()
+	sandboxRunnerMu.Lock()
+	defer sandboxRunnerMu.Unlock()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return
 	}
@@ -273,17 +273,17 @@ func runSandboxCmd(ctx context.Context, name string, args ...string) (string, st
 	return stdout.String(), stderr.String(), code, err
 }
 
-func (s *Server) sandboxClankerExec(ctx context.Context, command string) (string, string, int, error) {
-	token := s.sandboxClankerToken()
+func (s *Server) sandboxHTTPExec(ctx context.Context, host, command string) (string, string, int, error) {
+	token := s.sandboxHTTPToken()
 	if token != "" {
 		registerSecret(token)
 	}
 	body, _ := json.Marshal(map[string]any{"command": command})
-	base := s.sandboxClankerBase()
-	target := base + "/api/machines/" + url.PathEscape("clanker") + "/exec"
+	base := s.sandboxHTTPBase()
+	target := base + "/api/machines/" + url.PathEscape(host) + "/exec"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
-		return "", "", 127, fmt.Errorf("clanker-runner: %s", redactPaneText(err.Error()))
+		return "", "", 127, fmt.Errorf("runner: %s", redactPaneText(err.Error()))
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
@@ -293,19 +293,19 @@ func (s *Server) sandboxClankerExec(ctx context.Context, command string) (string
 	client := &http.Client{}
 	resp, err := client.Do(req)
 	if err != nil {
-		return "", "", 127, fmt.Errorf("clanker-runner: %s", redactPaneText(err.Error()))
+		return "", "", 127, fmt.Errorf("runner: %s", redactPaneText(err.Error()))
 	}
 	defer resp.Body.Close()
 	raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if rerr != nil {
-		return "", "", 127, fmt.Errorf("clanker-runner: read: %s", redactPaneText(rerr.Error()))
+		return "", "", 127, fmt.Errorf("runner: read: %s", redactPaneText(rerr.Error()))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		snippet := strings.TrimSpace(string(raw))
 		if len(snippet) > 300 {
 			snippet = snippet[:300] + "…"
 		}
-		return "", "", 127, fmt.Errorf("clanker-runner: POST exec → %d %s", resp.StatusCode, redactPaneText(snippet))
+		return "", "", 127, fmt.Errorf("runner: POST exec → %d %s", resp.StatusCode, redactPaneText(snippet))
 	}
 	var out struct {
 		Stdout   string `json:"stdout"`
@@ -313,15 +313,15 @@ func (s *Server) sandboxClankerExec(ctx context.Context, command string) (string
 		ExitCode int    `json:"exitCode"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
-		return "", "", 127, fmt.Errorf("clanker-runner: decode exec: %s", redactPaneText(err.Error()))
+		return "", "", 127, fmt.Errorf("runner: decode exec: %s", redactPaneText(err.Error()))
 	}
 	return out.Stdout, out.Stderr, out.ExitCode, nil
 }
 
 func (s *Server) runSandboxTransport(ctx context.Context, h sandboxHost, command string) (string, string, int, error) {
 	switch h.Transport {
-	case "clanker":
-		return s.sandboxClankerExec(ctx, command)
+	case "http":
+		return s.sandboxHTTPExec(ctx, h.Name, command)
 	case "gh-codespace":
 		gh := ""
 		if s.cfg != nil {
@@ -347,9 +347,9 @@ func (s *Server) sandboxReachable(ctx context.Context, h sandboxHost) (bool, str
 		return s.sandboxReach(ctx, h)
 	}
 	switch h.Transport {
-	case "clanker":
+	case "http":
 		client := &http.Client{Timeout: 4 * time.Second}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sandboxClankerBase()+"/api/health", nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.sandboxHTTPBase()+"/api/health", nil)
 		if err != nil {
 			return false, redactPaneText(err.Error())
 		}
@@ -488,11 +488,15 @@ func (s *Server) toolSandboxHosts(args json.RawMessage) (any, error) {
 			"detail":    redactPaneText(status[i].detail),
 		})
 	}
-	return map[string]any{
+	out := map[string]any{
 		"count":  len(rows),
 		"hosts":  rows,
 		"source": "SANDBOX_HOSTS",
-	}, nil
+	}
+	if len(rows) == 0 {
+		out["note"] = "no sandbox hosts configured — set SANDBOX_HOSTS to a comma-separated host[:port] list"
+	}
+	return out, nil
 }
 
 func (s *Server) toolSandboxExec(args json.RawMessage) (any, error) {

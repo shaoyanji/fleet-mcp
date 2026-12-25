@@ -15,10 +15,11 @@ import (
 func sandboxServer(t *testing.T) *Server {
 	t.Helper()
 	s := serverWith(t, "", "", "", "", "")
-	s.cfg.SandboxHosts = []string{"host-a", "host-b:2222", "clanker"}
+	s.cfg.SandboxHosts = []string{"host-a", "host-b:2222", "runner"}
 	s.cfg.SandboxAuditLog = filepath.Join(t.TempDir(), "sandbox-audit.jsonl")
-	s.cfg.SandboxClankerURL = "http://127.0.0.1:1"
-	s.cfg.SandboxClankerToken = "clanker-admin-secret-token"
+	s.cfg.SandboxHTTPHost = "runner"
+	s.cfg.SandboxHTTPURL = "http://127.0.0.1:1"
+	s.cfg.SandboxHTTPToken = "runner-admin-secret-token"
 	return s
 }
 
@@ -90,8 +91,8 @@ func TestSandboxHostsListing(t *testing.T) {
 		row := raw.(map[string]any)
 		byName[row["name"].(string)] = row
 	}
-	if byName["clanker"]["transport"] != "clanker" {
-		t.Errorf("clanker transport = %v", byName["clanker"]["transport"])
+	if byName["runner"]["transport"] != "http" {
+		t.Errorf("runner transport = %v", byName["runner"]["transport"])
 	}
 	if byName["host-b"]["transport"] != "ssh" || byName["host-b"]["reachable"] != false {
 		t.Errorf("host-b row = %v", byName["host-b"])
@@ -172,10 +173,10 @@ func TestSandboxExecSSHInlineAndRedaction(t *testing.T) {
 	}
 }
 
-func TestSandboxClankerTransport(t *testing.T) {
+func TestSandboxHTTPTransport(t *testing.T) {
 	var gotPath, gotAuth, gotCmd string
 	fake := newFake(t, map[string]func(w http.ResponseWriter, r *http.Request){
-		"POST /api/machines/clanker/exec": func(w http.ResponseWriter, r *http.Request) {
+		"POST /api/machines/runner/exec": func(w http.ResponseWriter, r *http.Request) {
 			gotPath = r.URL.Path
 			gotAuth = r.Header.Get("Authorization")
 			var body struct {
@@ -183,33 +184,33 @@ func TestSandboxClankerTransport(t *testing.T) {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&body)
 			gotCmd = body.Command
-			jsonOK(w, map[string]any{"stdout": "clanker stdout\n", "stderr": "", "exitCode": 0})
+			jsonOK(w, map[string]any{"stdout": "runner stdout\n", "stderr": "", "exitCode": 0})
 		},
 	})
 	s := sandboxServer(t)
-	s.cfg.SandboxClankerURL = fake.srv.URL
+	s.cfg.SandboxHTTPURL = fake.srv.URL
 	out, isErr, msg := callTool(t, s, "sandbox_exec", map[string]any{
-		"host": "clanker", "cmd": "uname -a", "dry_run": false, "wait_s": 5,
+		"host": "runner", "cmd": "uname -a", "dry_run": false, "wait_s": 5,
 	})
 	if isErr {
-		t.Fatalf("sandbox_exec clanker: %s", msg)
+		t.Fatalf("sandbox_exec runner: %s", msg)
 	}
 	if out["done"] != true || out["status"] != "succeeded" {
 		t.Errorf("result = %v", out)
 	}
-	if gotPath != "/api/machines/clanker/exec" {
+	if gotPath != "/api/machines/runner/exec" {
 		t.Errorf("path = %q", gotPath)
 	}
-	if gotAuth != "Bearer clanker-admin-secret-token" {
+	if gotAuth != "Bearer runner-admin-secret-token" {
 		t.Errorf("auth = %q", gotAuth)
 	}
 	if gotCmd != "uname -a" {
 		t.Errorf("command = %q", gotCmd)
 	}
-	if !strings.Contains(str(out, "stdout"), "clanker stdout") {
+	if !strings.Contains(str(out, "stdout"), "runner stdout") {
 		t.Errorf("stdout = %v", out["stdout"])
 	}
-	if fake.auth[0] != "Bearer clanker-admin-secret-token" {
+	if fake.auth[0] != "Bearer runner-admin-secret-token" {
 		t.Errorf("recorded auth = %v", fake.auth)
 	}
 }
@@ -336,5 +337,20 @@ func TestSandboxCLICancelPath(t *testing.T) {
 	_, isErr, _ := callTool(t, s, "sandbox_status", map[string]any{"job_id": "missing"})
 	if !isErr {
 		t.Error("unknown job_id must fail")
+	}
+}
+
+func TestSandboxNoHostsConfigured(t *testing.T) {
+	s := serverWith(t, "", "", "", "", "")
+	out, isErr, msg := callTool(t, s, "sandbox_hosts", map[string]any{})
+	if isErr {
+		t.Fatalf("sandbox_hosts: %s", msg)
+	}
+	if out["count"] != float64(0) || out["note"] == nil {
+		t.Errorf("empty allowlist should report count 0 and a note, got %v", out)
+	}
+	_, isErr, msg = callTool(t, s, "sandbox_exec", map[string]any{"host": "host-a", "cmd": "echo hi", "dry_run": false})
+	if !isErr || !strings.Contains(msg, "no hosts configured") {
+		t.Fatalf("unconfigured allowlist must refuse: isErr=%v msg=%s", isErr, msg)
 	}
 }
