@@ -42,7 +42,7 @@ Roles are configuration, not constants:
 5. Mutating tools default to `dry_run=true` and require explicit flags plus the
    relevant enable switch; real actions write structured audit logs.
 
-## Toolsets (70 tools)
+## Toolsets (75 tools)
 
 | Toolset | Count | Role |
 | --- | --- | --- |
@@ -54,9 +54,9 @@ Roles are configuration, not constants:
 | `turns` | 9 | agent-turns ledger and Hermes delegation |
 | `mail` | 19 | Mail Atlas archive reads and decisions |
 | `appflow` | 15 | application pipeline and postings |
-| `sandbox` | 5 | allowlisted offload hosts: exec, status, logs, cancel |
+| `sandbox` | 10 | allowlisted offload hosts and GitHub Codespaces lifecycle |
 
-22 of the 70 tools are mutating. `docs/TOOLS.md` is generated from the catalog
+25 of the 75 tools are mutating. `docs/TOOLS.md` is generated from the catalog
 and checked for freshness in tests and CI.
 
 ## Dendritic harness

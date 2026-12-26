@@ -74,6 +74,10 @@ func renderToolsDocs(s *Server) string {
 	for _, r := range rows {
 		fmt.Fprintf(&b, "| `%s` | `%s` | %s | %s | %s |\n", r.name, r.toolset, r.kind, r.dryRun, r.required)
 	}
+	b.WriteString("\n## Sandbox configuration\n\n")
+	b.WriteString("| Setting | Environment variable | Notes |\n")
+	b.WriteString("| --- | --- | --- |\n")
+	b.WriteString("| `sandbox_gh_codespace` | `SANDBOX_GH_CODESPACE` | Codespace name or comma-separated list. One name keeps the `gh` host; several appear in `sandbox_hosts` as one `gh-codespace` row each. `gh` is taken from PATH and auth stays on the host. |\n")
 	return b.String()
 }
 

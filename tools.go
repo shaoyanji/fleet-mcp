@@ -33,6 +33,7 @@ var mutatingTools = map[string]bool{
 	"agent_hermes": true, "fleet_agent_dispatch": true,
 	"fleet_wake": true, "fleet_shutdown": true, "fleet_lease": true,
 	"sandbox_exec": true, "sandbox_cancel": true,
+	"sandbox_codespace_exec": true, "sandbox_codespace_stop": true, "sandbox_codespace_delete": true,
 }
 
 // toolsetOf maps every registered tool to its toolset.
@@ -48,7 +49,8 @@ func toolsetOf(name string) string {
 		return "panes"
 	case "fleet_lease":
 		return "leases"
-	case "sandbox_hosts", "sandbox_exec", "sandbox_status", "sandbox_logs", "sandbox_cancel":
+	case "sandbox_hosts", "sandbox_exec", "sandbox_status", "sandbox_logs", "sandbox_cancel",
+		"sandbox_codespaces", "sandbox_codespace_probe", "sandbox_codespace_exec", "sandbox_codespace_stop", "sandbox_codespace_delete":
 		return "sandbox"
 	case "mail_atlas_overview", "mail_atlas_next", "mail_atlas_search", "mail_atlas_message", "mail_atlas_thread", "mail_atlas_taxonomy", "mail_atlas_analytics", "mail_atlas_senders", "mail_atlas_newsletters", "mail_atlas_boxes", "mail_atlas_views", "mail_atlas_actions", "mail_atlas_commands", "mail_atlas_act", "mail_atlas_box_set", "mail_atlas_close", "mail_atlas_command", "mail_atlas_view_save", "mail_atlas_view_delete":
 		return "mail"

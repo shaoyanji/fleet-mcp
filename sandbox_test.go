@@ -37,8 +37,8 @@ func TestSandboxToolsetRegisteredAndReadonly(t *testing.T) {
 			t.Errorf("sandbox toolset missing %s", want)
 		}
 	}
-	if len(names) != 5 {
-		t.Errorf("sandbox toolset = %d tools, want 5", len(names))
+	if len(names) != 10 {
+		t.Errorf("sandbox toolset = %d tools, want 10", len(names))
 	}
 	if !mutatingTools["sandbox_exec"] || !mutatingTools["sandbox_cancel"] {
 		t.Error("sandbox_exec and sandbox_cancel must be mutating")
@@ -47,8 +47,8 @@ func TestSandboxToolsetRegisteredAndReadonly(t *testing.T) {
 		t.Error("read-only sandbox tools must not be mutating")
 	}
 	ro := &Server{cfg: &Config{Toolsets: []string{"sandbox"}, ReadOnly: true}}
-	if n := len(ro.toolList()); n != 3 {
-		t.Errorf("read-only sandbox = %d tools, want 3", n)
+	if n := len(ro.toolList()); n != 5 {
+		t.Errorf("read-only sandbox = %d tools, want 5", n)
 	}
 	for _, tl := range ro.toolList() {
 		if tl.Name == "sandbox_exec" || tl.Name == "sandbox_cancel" {
