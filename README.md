@@ -140,9 +140,22 @@ Endpoints:
 | `turns` | 9 | `agent_turns_*` and `agent_hermes` |
 | `mail` | 19 | `mail_atlas_*` archive reads and decisions |
 | `appflow` | 15 | `appflow_*` pipeline and postings |
-| `sandbox` | 5 | allowlisted offload hosts: exec, status, logs, cancel |
+| `sandbox` | 10 | allowlisted offload hosts (exec, status, logs, cancel) and GitHub Codespaces lifecycle (list, probe, exec, stop, delete) |
 
-70 tools total: 48 read-only, 22 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
+75 tools total: 50 read-only, 25 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
+
+### Codespaces
+
+The `sandbox_codespace_*` tools shell out to `gh` from `PATH`. Authentication
+stays on the host's `gh auth` login; fleet-mcp never reads or forwards a token.
+`gh` reports a stopped codespace as `Shutdown` (never "Stopped"). Codespace
+clones have no git credential helper, so push and sync follow the nixconfig
+`scripts/task/codespace.sh` flow; this toolset only offers exec. Mutating tools
+default to `dry_run=true`, and `sandbox_codespace_delete` also needs
+`confirm=true`. Without a `codespace` argument the tools use the single
+configured or Available codespace, and otherwise return an error naming the
+candidates. Config: `sandbox_gh_codespace` is the `SANDBOX_GH_CODESPACE`
+variable below (one name or a comma-separated list).
 
 ## Environment variables
 
@@ -191,7 +204,7 @@ Endpoints:
 | `SANDBOX_HTTP_HOST` | empty | Host name from `SANDBOX_HOSTS` reached through the local HTTP runner instead of SSH |
 | `SANDBOX_HTTP_URL` | `http://127.0.0.1:8467` | Local runner HTTP API base |
 | `SANDBOX_HTTP_TOKEN` | empty | Runner API write bearer |
-| `SANDBOX_GH_CODESPACE` | empty | Optional codespace name for a `gh` host |
+| `SANDBOX_GH_CODESPACE` | empty | Optional codespace name, or a comma-separated list. One name keeps the `gh` host; several appear in `sandbox_hosts` as one `gh-codespace` row each and also restrict which codespaces the `sandbox_codespace_*` tools accept |
 
 ## Safety model
 

@@ -36,6 +36,7 @@ type sandboxHost struct {
 	Name      string
 	Transport string // http | ssh | gh-codespace
 	Port      int
+	Codespace string // gh-codespace only: the real codespace name
 }
 
 var (
@@ -47,13 +48,17 @@ var (
 // sandboxHosts resolves the allowlist from config (SANDBOX_HOSTS) or defaults.
 func (s *Server) sandboxHosts() ([]sandboxHost, error) {
 	raw := []string{}
-	gh := ""
 	httpHost := ""
+	var codespaces []string
 	if s.cfg != nil {
 		raw = s.cfg.SandboxHosts
-		gh = strings.TrimSpace(s.cfg.SandboxGHCodeSpace)
 		httpHost = strings.ToLower(strings.TrimSpace(s.cfg.SandboxHTTPHost))
 	}
+	codespaces, err := s.sandboxConfiguredCodespaces()
+	if err != nil {
+		return nil, err
+	}
+	single := len(codespaces) == 1
 	seen := map[string]bool{}
 	out := []sandboxHost{}
 	for _, item := range raw {
@@ -76,8 +81,14 @@ func (s *Server) sandboxHosts() ([]sandboxHost, error) {
 		if httpHost != "" && name == httpHost {
 			h.Transport = "http"
 			h.Port = 0
-		} else if name == "gh" && gh != "" {
+		} else if name == "gh" && len(codespaces) > 0 {
+			if !single {
+				// several codespaces: "gh" expands into one row per codespace below
+				seen[name] = true
+				continue
+			}
 			h.Transport = "gh-codespace"
+			h.Codespace = codespaces[0]
 		}
 		if hasPort {
 			p, err := strconv.Atoi(portStr)
@@ -88,11 +99,20 @@ func (s *Server) sandboxHosts() ([]sandboxHost, error) {
 		}
 		out = append(out, h)
 	}
-	if gh != "" && !seen["gh"] {
-		if !sandboxHostRe.MatchString(gh) || strings.Contains(gh, "..") {
-			return nil, fmt.Errorf("sandbox: invalid SANDBOX_GH_CODESPACE name")
+	if single && !seen["gh"] {
+		out = append(out, sandboxHost{Name: "gh", Transport: "gh-codespace", Codespace: codespaces[0]})
+	} else if !single {
+		for _, cs := range codespaces {
+			n := strings.ToLower(cs)
+			if !sandboxHostRe.MatchString(n) || seen[n] {
+				if seen[n] {
+					continue
+				}
+				return nil, fmt.Errorf("sandbox: SANDBOX_GH_CODESPACE name %q cannot be used as a host name", cs)
+			}
+			seen[n] = true
+			out = append(out, sandboxHost{Name: n, Transport: "gh-codespace", Codespace: cs})
 		}
-		out = append(out, sandboxHost{Name: "gh", Transport: "gh-codespace", Port: 0})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out, nil
@@ -210,6 +230,7 @@ type sandboxAuditRecord struct {
 	ExitCode   *int   `json:"exit_code"`
 	DurationMs int64  `json:"duration_ms"`
 	DryRun     bool   `json:"dry_run,omitempty"`
+	Action     string `json:"action,omitempty"`
 }
 
 func (s *Server) appendSandboxAudit(rec sandboxAuditRecord) {
@@ -323,10 +344,7 @@ func (s *Server) runSandboxTransport(ctx context.Context, h sandboxHost, command
 	case "http":
 		return s.sandboxHTTPExec(ctx, h.Name, command)
 	case "gh-codespace":
-		gh := ""
-		if s.cfg != nil {
-			gh = strings.TrimSpace(s.cfg.SandboxGHCodeSpace)
-		}
+		gh := h.Codespace
 		if gh == "" {
 			return "", "", 127, errors.New("sandbox: SANDBOX_GH_CODESPACE is not configured")
 		}
@@ -364,11 +382,7 @@ func (s *Server) sandboxReachable(ctx context.Context, h sandboxHost) (bool, str
 		}
 		return false, fmt.Sprintf("http %d", resp.StatusCode)
 	case "gh-codespace":
-		gh := ""
-		if s.cfg != nil {
-			gh = strings.TrimSpace(s.cfg.SandboxGHCodeSpace)
-		}
-		if gh == "" {
+		if h.Codespace == "" {
 			return false, "codespace not configured"
 		}
 		_, _, code, err := s.runSandboxTransport(ctx, h, "true")
@@ -395,7 +409,7 @@ func (s *Server) sandboxReachable(ctx context.Context, h sandboxHost) (bool, str
 // ---- tools ----------------------------------------------------------------
 
 func sandboxTools(s *Server) []tool {
-	return []tool{
+	return append([]tool{
 		{
 			Name: "sandbox_hosts",
 			Desc: "List the allowlisted sandbox offload hosts configured through SANDBOX_HOSTS (a local runner host, " +
@@ -449,7 +463,7 @@ func sandboxTools(s *Server) []tool {
 			}, "job_id"),
 			Run: s.toolSandboxCancel,
 		},
-	}
+	}, sandboxCodespaceTools(s)...)
 }
 
 func (s *Server) toolSandboxHosts(args json.RawMessage) (any, error) {
@@ -571,6 +585,30 @@ func (s *Server) toolSandboxExec(args json.RawMessage) (any, error) {
 		}, nil
 	}
 
+	job := s.startSandboxJob(h, fullCmd, cmdHash, timeoutS)
+
+	timer := time.NewTimer(time.Duration(waitS) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-job.Done:
+		return s.sandboxInlineResult(job), nil
+	case <-timer.C:
+		return map[string]any{
+			"ok":        true,
+			"dry_run":   false,
+			"done":      false,
+			"status":    "running",
+			"job_id":    job.ID,
+			"host":      h.Name,
+			"transport": h.Transport,
+			"cmd_hash":  cmdHash,
+			"wait_s":    waitS,
+		}, nil
+	}
+}
+
+// startSandboxJob runs fullCmd on h in the background and registers the job.
+func (s *Server) startSandboxJob(h sandboxHost, fullCmd, cmdHash string, timeoutS int) *sandboxJob {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutS)*time.Second)
 	job := &sandboxJob{
 		ID:        newSandboxJobID(),
@@ -616,25 +654,7 @@ func (s *Server) toolSandboxExec(args json.RawMessage) (any, error) {
 		})
 		cancel()
 	}()
-
-	timer := time.NewTimer(time.Duration(waitS) * time.Second)
-	defer timer.Stop()
-	select {
-	case <-job.Done:
-		return s.sandboxInlineResult(job), nil
-	case <-timer.C:
-		return map[string]any{
-			"ok":        true,
-			"dry_run":   false,
-			"done":      false,
-			"status":    "running",
-			"job_id":    job.ID,
-			"host":      h.Name,
-			"transport": h.Transport,
-			"cmd_hash":  cmdHash,
-			"wait_s":    waitS,
-		}, nil
-	}
+	return job
 }
 
 func (s *Server) sandboxInlineResult(job *sandboxJob) map[string]any {
@@ -710,6 +730,7 @@ func (s *Server) toolSandboxStatus(args json.RawMessage) (any, error) {
 		"elapsed_ms": elapsed,
 		"cmd_hash":   job.CmdHash,
 		"started_at": job.StartedAt.UTC().Format(time.RFC3339),
+		"bagua":      sandboxBagua(job.Status, job.ExitCode),
 	}
 	if job.ExitCode != nil {
 		out["exit_code"] = *job.ExitCode

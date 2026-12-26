@@ -1,4 +1,4 @@
-# Toolsets and tool map (70 tools)
+# Toolsets and tool map (75 tools)
 
 `FLEET_TOOLSETS` selects a comma-separated subset; default `all`.
 `FLEET_READONLY=true` hides all mutating tools (marked *mutating*).
@@ -54,13 +54,19 @@ Read: `appflow_applications`, `appflow_search`, `appflow_pipeline`,
 Mutating: `appflow_update`, `appflow_upsert`, `appflow_link`,
 `appflow_unlink`.
 
-## sandbox (5)
+## sandbox (10)
 
 `sandbox_hosts`, `sandbox_status`, `sandbox_logs`, `sandbox_exec`
 *(mutating)*, `sandbox_cancel` *(mutating)*. Host allowlist from
 `SANDBOX_HOSTS` (empty until configured); a host named by `SANDBOX_HTTP_HOST`
 routes through the local HTTP runner, the rest over SSH. Commands default to
 `dry_run=true` and are audited.
+
+Codespaces: `sandbox_codespaces`, `sandbox_codespace_probe` (read-only);
+`sandbox_codespace_exec`, `sandbox_codespace_stop`, `sandbox_codespace_delete`
+*(mutating, delete also needs `confirm=true`)*. Codespace is optional only when
+exactly one is configured or Available; otherwise the error lists candidates.
+`sandbox_status` returns a `bagua` state (kan running, li done, xun failed, gen cancelled).
 
 ## Workflow shortcuts
 

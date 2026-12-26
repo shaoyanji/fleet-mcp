@@ -4,6 +4,20 @@ All notable changes to fleet-mcp are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Added
+- Sandbox toolset: GitHub Codespaces lifecycle via `gh` on PATH.
+  `sandbox_codespaces` and `sandbox_codespace_probe` are read-only;
+  `sandbox_codespace_exec` (async job with `bagua` state), `sandbox_codespace_stop`
+  (polls until `Shutdown`) and `sandbox_codespace_delete` (requires `confirm=true`)
+  are mutating and default to `dry_run=true`. All are audited.
+- `SANDBOX_GH_CODESPACE` accepts a comma-separated list; each codespace is a
+  `gh-codespace` row in `sandbox_hosts` (a single name still maps to host `gh`).
+- `sandbox_status` now includes a `bagua` field (kan running, li done, xun
+  failed or timed out, gen cancelled).
+- Sandbox audit records carry an `action` field for codespace operations.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added
