@@ -20,7 +20,7 @@ type tool struct {
 }
 
 // allToolsets is the fixed toolset order (FLEET_TOOLSETS, comma list).
-var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow", "sandbox"}
+var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow", "sandbox", "deploy"}
 
 // mutatingTools is the exact set of tools that can change state. They are
 // hidden at registration time when FLEET_READONLY=true.
@@ -34,6 +34,7 @@ var mutatingTools = map[string]bool{
 	"fleet_wake": true, "fleet_shutdown": true, "fleet_lease": true,
 	"sandbox_exec": true, "sandbox_cancel": true,
 	"sandbox_codespace_exec": true, "sandbox_codespace_stop": true, "sandbox_codespace_delete": true,
+	"service_manifest_update": true, "service_deploy": true,
 }
 
 // toolsetOf maps every registered tool to its toolset.
@@ -49,6 +50,8 @@ func toolsetOf(name string) string {
 		return "panes"
 	case "fleet_lease":
 		return "leases"
+	case "service_manifest", "service_hash", "service_manifest_update", "service_deploy":
+		return "deploy"
 	case "sandbox_hosts", "sandbox_exec", "sandbox_status", "sandbox_logs", "sandbox_cancel",
 		"sandbox_codespaces", "sandbox_codespace_probe", "sandbox_codespace_exec", "sandbox_codespace_stop", "sandbox_codespace_delete":
 		return "sandbox"
@@ -65,7 +68,7 @@ func toolsetOf(name string) string {
 }
 
 func toolCatalog(s *Server) []tool {
-	return append(append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...), sandboxTools(s)...)
+	return append(append(append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...), sandboxTools(s)...), deployTools(s)...)
 }
 
 // activeToolsets resolves FLEET_TOOLSETS (default all). Unknown names are
