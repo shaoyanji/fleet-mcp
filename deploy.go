@@ -82,9 +82,11 @@ func deployTools(s *Server) []tool {
 		},
 		{
 			Name: "service_manifest_update",
-			Desc: "Update rev/ref/narHash/release.sha256 for ONE allowlisted service in taskfiles/service-manifest.json. " +
-				"dry_run defaults to TRUE: computes the would-be values (nix flake metadata/prefetch or release " +
-				"prefetch when ref is given and no explicit hash is supplied), returns changed fields, guards and " +
+			Desc: "Update flake rev/ref/narHash and release tag/sha256 for ONE allowlisted service in taskfiles/service-manifest.json. " +
+				"ref updates only the flake ref/rev/narHash (never release.tag); release_tag updates release.tag and " +
+				"recomputes release.sha256 from the release asset unless an explicit release_sha256 is passed. " +
+				"dry_run defaults to TRUE: computes the would-be values (nix flake metadata/prefetch when ref/rev is " +
+				"given or release_tag is given and no explicit hash is supplied), returns changed fields, guards and " +
 				"would_refuse, and writes the manifest only when dry_run=false. update_flake_lock=true runs " +
 				"`nix flake lock --update-input <flakeInput>` in the repo after the manifest write. Single-flight, " +
 				"fleet_lease conflict check on path:taskfiles/service-manifest.json, exact path confinement, audit JSONL " +
@@ -92,9 +94,10 @@ func deployTools(s *Server) []tool {
 				"old, new, dry_run, actor. Execution needs FLEET_DEPLOY_ENABLED=true. Mutating: pass dry_run=false to write.",
 			Schema: obj(map[string]any{
 				"service":           pStr("Manifest service name (required)."),
-				"ref":               pStr("New ref/tag (optional; recomputes missing hashes)."),
+				"ref":               pStr("New flake ref (optional; updates flake ref/rev/narHash, never release.tag)."),
 				"rev":               pStr("Explicit 40-hex rev (optional)."),
 				"narHash":           pStr("Explicit SRI narHash sha256-... (optional)."),
+				"release_tag":       pStr("New release tag (optional; updates release.tag and recomputes release.sha256)."),
 				"release_sha256":    pStr("Explicit SRI release sha256-... (optional)."),
 				"update_flake_lock": pBool("After a real manifest write, run nix flake lock --update-input <flakeInput> (default false)."),
 				"dry_run":           pBool("Validate and audit the would-be change without writing the manifest (default true)."),
@@ -916,6 +919,7 @@ func (s *Server) toolServiceManifestUpdate(args json.RawMessage) (any, error) {
 		Ref             string `json:"ref"`
 		Rev             string `json:"rev"`
 		NarHash         string `json:"narHash"`
+		ReleaseTag      string `json:"release_tag"`
 		ReleaseSHA256   string `json:"release_sha256"`
 		UpdateFlakeLock bool   `json:"update_flake_lock"`
 		DryRun          *bool  `json:"dry_run"`
@@ -932,6 +936,10 @@ func (s *Server) toolServiceManifestUpdate(args json.RawMessage) (any, error) {
 		return nil, fmt.Errorf("service_manifest_update: %w", err)
 	}
 	ref, err := validateDeployRef(a.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("service_manifest_update: %w", err)
+	}
+	releaseTag, err := validateDeployRef(a.ReleaseTag)
 	if err != nil {
 		return nil, fmt.Errorf("service_manifest_update: %w", err)
 	}
@@ -1019,7 +1027,11 @@ func (s *Server) toolServiceManifestUpdate(args json.RawMessage) (any, error) {
 		}
 		newRev, newNar := revIn, narIn
 		if newRev == "" || newNar == "" {
-			rev, nar, _, c, err := s.computeFlakeHash(repo, newRef)
+			computeRef := newRef
+			if newRev != "" {
+				computeRef = newRev
+			}
+			rev, nar, _, c, err := s.computeFlakeHash(repo, computeRef)
 			if err != nil {
 				return nil, fmt.Errorf("service_manifest_update: %w", err)
 			}
@@ -1041,17 +1053,13 @@ func (s *Server) toolServiceManifestUpdate(args json.RawMessage) (any, error) {
 		for k, v := range rel {
 			relCopy[k] = v
 		}
-		tag := ref
-		if tag == "" {
-			tag = str(rel, "tag")
-		}
-		if ref != "" {
-			record("release.tag", str(rel, "tag"), ref)
-			relCopy["tag"] = ref
+		if releaseTag != "" {
+			record("release.tag", str(rel, "tag"), releaseTag)
+			relCopy["tag"] = releaseTag
 		}
 		desiredSHA := shaIn
-		if desiredSHA == "" && ref != "" {
-			sha, _, c, err := s.computeReleaseHash(tag, str(rel, "asset"), repo)
+		if desiredSHA == "" && releaseTag != "" {
+			sha, _, c, err := s.computeReleaseHash(releaseTag, str(rel, "asset"), repo)
 			if err != nil {
 				return nil, fmt.Errorf("service_manifest_update: %w", err)
 			}
@@ -1063,6 +1071,8 @@ func (s *Server) toolServiceManifestUpdate(args json.RawMessage) (any, error) {
 			relCopy["sha256"] = desiredSHA
 		}
 		next["release"] = relCopy
+	} else if releaseTag != "" || shaIn != "" {
+		return nil, fmt.Errorf("service_manifest_update: service %q has no release entry", service)
 	}
 
 	res := map[string]any{
