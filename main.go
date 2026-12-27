@@ -92,6 +92,12 @@ type Config struct {
 	SandboxHTTPURL     string
 	SandboxHTTPToken   string
 	SandboxGHCodeSpace string
+	// Deploy toolset: manifest-driven service deploy (env-gated mutating path).
+	DeployEnabled  bool
+	DeployHosts    []string
+	DeployRepos    []string
+	DeployAuditLog string
+	DeployActor    string
 }
 
 func envOr(k, def string) string {
@@ -99,6 +105,16 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+func splitCSVCase(raw string) []string {
+	out := []string{}
+	for _, p := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(p); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func envCSV(k string) []string {
@@ -169,6 +185,11 @@ func loadConfig() *Config {
 		SandboxHTTPURL:      envOr("SANDBOX_HTTP_URL", "http://127.0.0.1:8467"),
 		SandboxHTTPToken:    strings.TrimSpace(os.Getenv("SANDBOX_HTTP_TOKEN")),
 		SandboxGHCodeSpace:  strings.TrimSpace(os.Getenv("SANDBOX_GH_CODESPACE")),
+		DeployEnabled:       envOr("FLEET_DEPLOY_ENABLED", "") == "true",
+		DeployHosts:         envCSV("FLEET_DEPLOY_HOSTS"),
+		DeployRepos:         splitCSVCase(os.Getenv("FLEET_DEPLOY_REPOS")),
+		DeployAuditLog:      envOr("FLEET_DEPLOY_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/deploy-audit.jsonl")),
+		DeployActor:         strings.TrimSpace(os.Getenv("FLEET_DEPLOY_ACTOR")),
 	}
 }
 
@@ -206,6 +227,9 @@ type Server struct {
 	sandboxReach func(ctx context.Context, host sandboxHost) (bool, string)
 	sbOnce       sync.Once
 	sb           *sandboxManager
+	// deployGate and deployProbe are test seams for the deploy toolset.
+	deployGate  func(target, host string) (bool, map[string]any)
+	deployProbe func(url string) (int, error)
 }
 
 func (s *Server) sleep(d time.Duration) {

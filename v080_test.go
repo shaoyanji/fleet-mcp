@@ -16,8 +16,8 @@ import (
 
 func TestToolsetsFilterAndReadonly(t *testing.T) {
 	all := &Server{cfg: &Config{Toolsets: []string{"all"}}}
-	if n := len(all.toolList()); n != 75 {
-		t.Fatalf("all toolsets = %d tools, want 75", n)
+	if n := len(all.toolList()); n != 79 {
+		t.Fatalf("all toolsets = %d tools, want 79", n)
 	}
 	mutating := 0
 	for _, tl := range all.toolList() {
@@ -28,8 +28,8 @@ func TestToolsetsFilterAndReadonly(t *testing.T) {
 			t.Errorf("tool %s has no toolset", tl.Name)
 		}
 	}
-	if mutating != 25 {
-		t.Errorf("mutating tools = %d, want 25", mutating)
+	if mutating != 27 {
+		t.Errorf("mutating tools = %d, want 27", mutating)
 	}
 	core := &Server{cfg: &Config{Toolsets: []string{"core"}}}
 	names := map[string]bool{}
@@ -48,15 +48,15 @@ func TestToolsetsFilterAndReadonly(t *testing.T) {
 		t.Errorf("core toolset = %d tools, want 7", len(names))
 	}
 	ro := &Server{cfg: &Config{Toolsets: []string{"all"}, ReadOnly: true}}
-	if n := len(ro.toolList()); n != 50 {
-		t.Errorf("read-only = %d tools, want 50 (75 - 25 mutating)", n)
+	if n := len(ro.toolList()); n != 52 {
+		t.Errorf("read-only = %d tools, want 52 (79 - 27 mutating)", n)
 	}
 	for _, tl := range ro.toolList() {
 		if mutatingTools[tl.Name] {
 			t.Errorf("read-only mode exposed mutating tool %s", tl.Name)
 		}
 	}
-	if list := ro.activeToolsetsList(); strings.Join(list, ",") != "appflow,core,leases,mail,nix,panes,power,sandbox,turns" {
+	if list := ro.activeToolsetsList(); strings.Join(list, ",") != "appflow,core,deploy,leases,mail,nix,panes,power,sandbox,turns" {
 		t.Errorf("active toolsets = %v", list)
 	}
 }
