@@ -763,6 +763,53 @@ func TestServiceDeployDryRunAndGuards(t *testing.T) {
 	}
 }
 
+func TestLiveClaimOverlapNewestEventWins(t *testing.T) {
+	events := []map[string]any{
+		// Newest event is done: claim is cleared even though an older in_progress exists.
+		{"subject": "nixconfig:resolved", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:43:36Z"},
+		{"subject": "nixconfig:resolved", "outcome": "done", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T11:06:08Z"},
+		// Newest event listed first: still resolves by ts, not order.
+		{"subject": "nixconfig:resolved-order", "outcome": "done", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T11:06:08Z"},
+		{"subject": "nixconfig:resolved-order", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:43:36Z"},
+		// blocked/failed also clear a claim.
+		{"subject": "nixconfig:blocked", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:01:00Z"},
+		{"subject": "nixconfig:blocked", "outcome": "blocked: waiting", "claims": []string{}, "ts": "2026-12-27T10:02:00Z"},
+		{"subject": "nixconfig:failed", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:03:00Z"},
+		{"subject": "nixconfig:failed", "outcome": "failed: gate", "claims": []string{}, "ts": "2026-12-27T10:04:00Z"},
+		// Stale in_progress with no later turn stays live.
+		{"subject": "nixconfig:stale", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:00:00Z"},
+		// Newest in_progress after an older done is live again.
+		{"subject": "nixconfig:reclaimed", "outcome": "done", "claims": []string{}, "ts": "2026-12-27T09:00:00Z"},
+		{"subject": "nixconfig:reclaimed", "outcome": "in_progress", "claims": []string{"taskfiles/service-manifest.json"}, "ts": "2026-12-27T10:05:00Z"},
+	}
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"events": events})
+	}))
+	defer ts.Close()
+	s, _ := newDeployTestServer(t, testManifest, testLock(tRev), func(c *Config) {
+		c.AgentTurnsURL = ts.URL
+		c.AgentTurnsToken = "probe-token"
+	})
+	conflicts, note := s.liveClaimOverlap([]string{"taskfiles/service-manifest.json"})
+	if note != "" {
+		t.Fatalf("unexpected note: %s", note)
+	}
+	got := map[string]bool{}
+	for _, c := range conflicts {
+		got[fmt.Sprint(c["subject"])] = true
+	}
+	for _, want := range []string{"nixconfig:stale", "nixconfig:reclaimed"} {
+		if !got[want] {
+			t.Fatalf("expected conflict for %s, got %v", want, conflicts)
+		}
+	}
+	for _, subj := range []string{"nixconfig:resolved", "nixconfig:resolved-order", "nixconfig:blocked", "nixconfig:failed"} {
+		if got[subj] {
+			t.Fatalf("resolved claim %s must not conflict: %v", subj, conflicts)
+		}
+	}
+}
+
 func TestServiceDeployRealPathAndRollback(t *testing.T) {
 	buildStub := func(t *testing.T, probeStatus int, buildFail bool, restartFail bool) (*[]execCall, func(time.Duration, string, []string, string, ...string) (string, int, error)) {
 		return stubExec(t, func(name string, args []string) (string, int, error) {

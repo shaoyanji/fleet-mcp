@@ -1161,10 +1161,6 @@ func (s *Server) liveClaimOverlap(paths []string) (conflicts []map[string]any, n
 		if !ok {
 			continue
 		}
-		outcome := str(e, "outcome")
-		if !strings.HasPrefix(outcome, "in_progress") {
-			continue
-		}
 		subj := str(e, "subject")
 		ts := str(e, "ts")
 		if cur, ok := bySubject[subj]; !ok || ts > cur.ts {
@@ -1178,6 +1174,9 @@ func (s *Server) liveClaimOverlap(paths []string) (conflicts []map[string]any, n
 	sort.Strings(subjects)
 	for _, subj := range subjects {
 		e := bySubject[subj].event
+		if !strings.HasPrefix(str(e, "outcome"), "in_progress") {
+			continue
+		}
 		claims := []string{}
 		switch c := e["claims"].(type) {
 		case string:
