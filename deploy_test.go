@@ -371,8 +371,13 @@ func TestServiceManifestUpdateDryRunAndReal(t *testing.T) {
 		t.Fatalf("unexpected guards: %v", res["guards"])
 	}
 	changed := res["changed"].([]any)
-	if len(changed) < 4 {
-		t.Fatalf("expected ref/rev/narHash/release fields, got %v", changed)
+	if len(changed) < 2 {
+		t.Fatalf("expected ref/rev fields, got %v", changed)
+	}
+	for _, ch := range changed {
+		if strings.HasPrefix(ch.(map[string]any)["field"].(string), "release.") {
+			t.Fatalf("ref must not touch release fields: %v", changed)
+		}
 	}
 	if b, _ := os.ReadFile(manifestPath); string(b) != testManifest {
 		t.Fatal("dry_run must not write the manifest")
@@ -407,8 +412,8 @@ func TestServiceManifestUpdateDryRunAndReal(t *testing.T) {
 		t.Fatalf("manifest not updated: %v", e)
 	}
 	rel := e["release"].(map[string]any)
-	if rel["sha256"] != tSha2 || rel["tag"] != "v2.0.0" {
-		t.Fatalf("release not updated: %v", rel)
+	if rel["sha256"] != tSha || rel["tag"] != "v1.0.0" {
+		t.Fatalf("ref must not change release: %v", rel)
 	}
 	lockRes, ok := res2["flake_lock"].(map[string]any)
 	if !ok || lockRes["ok"] != true {
@@ -452,6 +457,129 @@ func TestServiceManifestUpdateDryRunAndReal(t *testing.T) {
 	}
 	if _, err := callJSON(t, s4.toolServiceManifestUpdate, map[string]any{"service": "demo", "rev": tRev2, "narHash": tNar, "dry_run": false}); err == nil {
 		t.Fatal("disabled real update must error")
+	}
+}
+
+func TestServiceManifestUpdateRefAndReleaseTag(t *testing.T) {
+	tNar2 := "sha256-2NPvRM4kIUCKHY9zZS+8Ocv6F0h90j3ylVK5wRM5koE="
+	newStub := func(t *testing.T) (*[]execCall, func(time.Duration, string, []string, string, ...string) (string, int, error)) {
+		return stubExec(t, func(name string, args []string) (string, int, error) {
+			switch name {
+			case "nix":
+				if len(args) >= 3 && args[0] == "flake" && args[1] == "metadata" {
+					return `{"revision":"` + tRev2 + `","narHash":"` + tNar2 + `"}`, 0, nil
+				}
+				if len(args) >= 2 && args[0] == "flake" && args[1] == "prefetch" {
+					return `{"hash":"` + tNar2 + `"}`, 0, nil
+				}
+				if len(args) >= 2 && args[0] == "hash" && args[1] == "convert" {
+					return tSha2, 0, nil
+				}
+			case "nix-prefetch-url":
+				return "path is '/nix/store/demo-asset'\n0z792h4fi568p37db5730pqhr6mhc5mxcv285k0k09axz3p89acj", 0, nil
+			}
+			return "", 0, fmt.Errorf("unexpected command %s %v", name, args)
+		})
+	}
+	hasField := func(m map[string]any, field string) bool {
+		for _, ch := range m["changed"].([]any) {
+			if ch.(map[string]any)["field"] == field {
+				return true
+			}
+		}
+		return false
+	}
+	hasCall := func(calls []execCall, name, substr string) bool {
+		for _, c := range calls {
+			if c.name != name {
+				continue
+			}
+			for _, a := range c.args {
+				if strings.Contains(a, substr) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	// Regression: a flake+github-release entry updated by ref/rev changes only flake fields.
+	s, dir := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	calls, stub := newStub(t)
+	s.execFn = stub
+	res, err := callJSON(t, s.toolServiceManifestUpdate, map[string]any{"service": "demo", "ref": "v2.0.0", "rev": tRev2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasField(res, "ref") || !hasField(res, "rev") || !hasField(res, "narHash") {
+		t.Fatalf("expected flake fields: %v", res["changed"])
+	}
+	if hasField(res, "release.tag") || hasField(res, "release.sha256") {
+		t.Fatalf("ref/rev must not touch release fields: %v", res["changed"])
+	}
+	if !hasCall(*calls, "nix", "github:acme/demo/"+tRev2) {
+		t.Fatalf("expected flake hash of explicit rev, calls=%v", *calls)
+	}
+	if hasCall(*calls, "nix-prefetch-url", "releases/download") {
+		t.Fatalf("ref/rev must not prefetch a release asset, calls=%v", *calls)
+	}
+	// Real write with rev/ref keeps release.tag and release.sha256 unchanged.
+	resReal, err := callJSON(t, s.toolServiceManifestUpdate, map[string]any{
+		"service": "demo", "ref": "v2.0.0", "rev": tRev2, "dry_run": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resReal["dry_run"] != false {
+		t.Fatal("expected dry_run false")
+	}
+	var doc deployManifestDoc
+	b, _ := os.ReadFile(filepath.Join(dir, "taskfiles", "service-manifest.json"))
+	if err := json.Unmarshal(b, &doc); err != nil {
+		t.Fatal(err)
+	}
+	e := doc.Services["demo"]
+	rel := e["release"].(map[string]any)
+	if e["ref"] != "v2.0.0" || e["rev"] != tRev2 || rel["tag"] != "v1.0.0" || rel["sha256"] != tSha {
+		t.Fatalf("unexpected manifest after rev/ref update: %v", e)
+	}
+
+	// release_tag only: updates release.tag and recomputes release.sha256; flake untouched.
+	s2, _ := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	calls2, stub2 := newStub(t)
+	s2.execFn = stub2
+	res2, err := callJSON(t, s2.toolServiceManifestUpdate, map[string]any{"service": "demo", "release_tag": "v3.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasField(res2, "release.tag") || !hasField(res2, "release.sha256") {
+		t.Fatalf("expected release fields: %v", res2["changed"])
+	}
+	for _, f := range []string{"ref", "rev", "narHash"} {
+		if hasField(res2, f) {
+			t.Fatalf("release_tag must not touch %s: %v", f, res2["changed"])
+		}
+	}
+	if !hasCall(*calls2, "nix-prefetch-url", "releases/download/v3.0.0/") {
+		t.Fatalf("expected release asset prefetch for release_tag, calls=%v", *calls2)
+	}
+	if hasCall(*calls2, "nix", "flake") {
+		t.Fatalf("release_tag must not compute flake hashes, calls=%v", *calls2)
+	}
+
+	// release_sha256 alone: updates only release.sha256, no prefetch.
+	s3, _ := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	calls3, stub3 := newStub(t)
+	s3.execFn = stub3
+	res3, err := callJSON(t, s3.toolServiceManifestUpdate, map[string]any{"service": "demo", "release_sha256": tSha2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasField(res3, "release.sha256") || hasField(res3, "release.tag") || len(res3["changed"].([]any)) != 1 {
+		t.Fatalf("expected only release.sha256 change: %v", res3["changed"])
+	}
+	if len(*calls3) != 0 {
+		t.Fatalf("explicit release_sha256 must not run commands: %v", *calls3)
 	}
 }
 
