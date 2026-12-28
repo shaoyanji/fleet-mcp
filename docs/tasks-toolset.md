@@ -17,8 +17,19 @@ explicitly: `FLEET_TOOLSETS=core,tasks` or `FLEET_TOOLSETS=all,tasks`.
 | `FLEET_TASKS_AUDIT_LOG` | `~/.local/state/fleet-mcp/tasks-audit.jsonl` | JSONL audit of every call (argument values are hashed, never stored) |
 
 Tasks run in `NIXCONFIG_DIR` (`server.dir` from the allowlist is overridden).
-Tools are generated on first use and cached. A missing or invalid allowlist, or no
-`task` binary on PATH, logs one warning and yields zero tools.
+Tools are built at startup (the first `tools/list` in the process, which `main`
+issues before listening) and cached after a successful build. A missing or
+invalid allowlist, no `task` binary on PATH or a failed `task --list-all` logs a
+warning and yields zero tools; the build is then retried on later calls with
+backoff (30s, doubling to 5m), so a transient failure heals without a restart.
+A retry runs inside whichever request comes first after the backoff, and
+discovery can take up to 60s. Changing the allowlist after a successful build
+needs a restart.
+
+The default allowlist path is inside the managed nixconfig checkout, which
+`nixconfig_sync` fast-forwards: a pushed change alters the exposed tasks at the
+next restart. Set `FLEET_TASKS_ALLOWLIST` to a path outside the checkout to avoid
+that.
 
 ## Behaviour
 
@@ -29,6 +40,21 @@ Tools are generated on first use and cached. A missing or invalid allowlist, or 
 - Inputs are only the task's `requires.vars`, validated against a conservative
   charset, enum or per-variable pattern before they reach the child environment.
 - Tasks that source the agent gate are refused, because fleet-mcp has no terminal.
+  The scan is textual (task bodies and the `.sh` files they name); a gate reached
+  any other way is only stopped by the `AGENT_SESSION` marker in the child env.
+- A task that exits non-zero, times out or is killed is returned with
+  `isError: true`; the result JSON (exit code, output) is still the content.
+- The per-call task timeout is clamped to 110s, under the 120s HTTP write
+  timeout. Real mutations keep running if the client disconnects.
+- The default charset rejects a leading `-` and `..` path segments. A task that
+  needs either must use `var_pattern`.
+- `free_text` and permissive `var_pattern` variables allow shell injection into
+  the task line and are not stopped by `FLEET_READONLY=true`. Use them only for
+  tasks where you accept that.
+- `pass_env` entries starting with `FLEET_` are dropped.
+- Task mutators have no extra enable flag: `tasks` in `FLEET_TOOLSETS`, an
+  allowlist entry with `mode = "mutate"`, and not `FLEET_READONLY`. See
+  [SECURITY.md](SECURITY.md).
 - Output is capped and passes `redactPaneText`.
 - The allowlist format and the full safety model are in the tf2mcp README.
 

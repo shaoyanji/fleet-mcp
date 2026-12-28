@@ -233,9 +233,14 @@ type Server struct {
 	sbOnce       sync.Once
 	sb           *sandboxManager
 	// deployGate and deployProbe are test seams for the deploy toolset.
-	// tasksOnce/tasksBuilt cache the tools generated from the tasks allowlist.
-	tasksOnce   sync.Once
+	// tasks* cache the tools generated from the tasks allowlist; see
+	// tasks_toolset.go. They are per Server so two Servers never share names.
+	tasksMu     sync.Mutex
 	tasksBuilt  []tool
+	tasksOK     bool
+	tasksFails  int
+	tasksNext   time.Time
+	tasksNames  map[string]bool // generated tool name -> mutating
 	deployGate  func(target, host string) (bool, map[string]any)
 	deployProbe func(url string) (int, error)
 	// deployGHBase is a test seam for the GitHub release watcher.
@@ -523,6 +528,12 @@ func (s *Server) handle(method string, params json.RawMessage) (any, map[string]
 				p.Arguments = json.RawMessage(`{}`)
 			}
 			out, err := tl.Run(p.Arguments)
+			var failed *toolFailure
+			if errors.As(err, &failed) {
+				res := toolResult(failed.payload)
+				res["isError"] = true
+				return res, nil
+			}
 			if err != nil {
 				return toolError(err.Error()), nil
 			}
@@ -610,12 +621,15 @@ func main() {
 		slog.Info("tailnet bypass disabled (FLEET_MCP_TAILNET_ALLOW=0)")
 	}
 	s := &Server{cfg: cfg}
+	// Build the tool list now, so the opt-in tasks toolset runs its discovery
+	// (`task --list-all`, up to 60s) at startup and not inside the first request.
+	toolCount := len(s.toolList())
 	srv := &http.Server{
 		Addr:              "127.0.0.1:" + cfg.Port,
 		Handler:           newMux(s),
 		ReadHeaderTimeout: 15 * time.Second,
 		ReadTimeout:       60 * time.Second,
-		WriteTimeout:      120 * time.Second,
+		WriteTimeout:      httpWriteTimeout,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}
@@ -624,7 +638,7 @@ func main() {
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("listening", "version", version, "addr", srv.Addr, "repo", cfg.RepoDir,
-			"toolsets", s.activeToolsetsList(), "read_only", cfg.ReadOnly, "tools", len(s.toolList()))
+			"toolsets", s.activeToolsetsList(), "read_only", cfg.ReadOnly, "tools", toolCount)
 		errCh <- srv.ListenAndServe()
 	}()
 	select {

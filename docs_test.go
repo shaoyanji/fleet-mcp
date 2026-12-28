@@ -33,12 +33,12 @@ func renderToolsDocs(s *Server) string {
 		}
 		kind := "read-only"
 		dryRun := "-"
-		if isMutatingTool(tl.Name) {
+		if s.isMutatingTool(tl.Name) {
 			kind = "mutating"
 			dryRun = "true"
 		}
 		rows = append(rows, row{
-			toolset: toolsetOf(tl.Name), name: tl.Name, kind: kind,
+			toolset: s.toolsetFor(tl.Name), name: tl.Name, kind: kind,
 			dryRun: dryRun, required: required, order: orderIdx,
 		})
 	}

@@ -13,7 +13,9 @@ All notable changes to fleet-mcp are recorded here. The format follows
   explicitly. Configured by `FLEET_TASKS_ALLOWLIST` (default
   `$NIXCONFIG_DIR/tf2mcp.toml`) and `FLEET_TASKS_AUDIT_LOG`. Mutate tasks default
   to `dry_run=true` and are hidden and never built under `FLEET_READONLY=true`.
-  A missing allowlist or `task` binary yields zero tools. See
+  A missing allowlist or `task` binary yields zero tools, retried with backoff.
+  Failed tasks return `isError`; task timeouts are clamped under the HTTP write
+  timeout; `FLEET_*` names are dropped from `pass_env`. See
   `docs/tasks-toolset.md` (includes migration candidates).
 - Sandbox toolset: GitHub Codespaces lifecycle via `gh` on PATH.
   `sandbox_codespaces` and `sandbox_codespace_probe` are read-only;

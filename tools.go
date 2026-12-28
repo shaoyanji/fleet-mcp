@@ -61,9 +61,6 @@ func toolsetOf(name string) string {
 	case "appflow_applications", "appflow_search", "appflow_pipeline", "appflow_application", "appflow_application_mail", "appflow_discovered", "appflow_analytics", "appflow_employer_check", "appflow_postings", "appflow_posting", "appflow_posting_stats", "appflow_update", "appflow_upsert", "appflow_link", "appflow_unlink":
 		return "appflow"
 	default:
-		if isTaskTool(name) {
-			return "tasks"
-		}
 		if strings.HasPrefix(name, "agent_turns_") || name == "agent_hermes" {
 			return "turns"
 		}
@@ -127,10 +124,10 @@ func (s *Server) toolList() []tool {
 	readonly := s.cfg != nil && s.cfg.ReadOnly
 	out := []tool{}
 	for _, tl := range toolCatalog(s) {
-		if !active[toolsetOf(tl.Name)] {
+		if !active[s.toolsetFor(tl.Name)] {
 			continue
 		}
-		if readonly && isMutatingTool(tl.Name) {
+		if readonly && s.isMutatingTool(tl.Name) {
 			continue
 		}
 		out = append(out, tl)

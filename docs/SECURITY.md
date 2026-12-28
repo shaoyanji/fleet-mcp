@@ -97,7 +97,40 @@ document states what it trusts, what it refuses, and what it guarantees.
   capped and redacted with `redactPaneText`.
 - Every call is appended to `FLEET_TASKS_AUDIT_LOG` with hashed argument values.
 - The allowlist is trusted configuration: whoever edits it chooses what the
-  server can run. Treat `tf2mcp.toml` like deployment config.
+  server can run. Treat `tf2mcp.toml` like deployment config. The default path
+  is inside the managed nixconfig checkout, which `nixconfig_sync` fast-forwards,
+  so a pushed change alters the exposed tasks at the next restart (or the next
+  retry after a failed build). For a fixed trust boundary set
+  `FLEET_TASKS_ALLOWLIST` to a file outside the checkout.
+- There is no separate enable flag for task mutators: they need `tasks` in
+  `FLEET_TOOLSETS` plus an allowlist entry with `mode = "mutate"`, and are
+  reachable by any authorized caller, tailnet peers included. This is intended
+  (the allowlist entry is the explicit opt-in, calls default to `dry_run=true`,
+  and `FLEET_READONLY=true` removes them). Unlike the control-flag-gated
+  mutators, there is no runtime kill switch short of `FLEET_READONLY`.
+- A `free_text` variable or a `var_pattern` that allows shell metacharacters
+  lets a caller inject into any task line that uses it, **and `FLEET_READONLY=true`
+  does not prevent that**: a read-mode task with such a variable can still run
+  arbitrary commands. Use them only for tasks you would accept that for.
+  Default-charset values cannot carry metacharacters, do not start with `-` and
+  contain no `..` segment.
+- Failed tasks (non-zero exit, timeout, kill) are returned with `isError: true`,
+  the result JSON still in the content.
+- `pass_env` names beginning with `FLEET_` are dropped, so a task never receives
+  the server token or configuration. Redaction matches secret shapes only, not
+  the literal value of any other passed variable.
+- A task timeout is clamped to 110s, below the 120s HTTP write timeout, so a
+  response is never lost to a task that outlives it. Real mutations are not
+  cancelled when the client disconnects.
+- Dry runs run no task commands, but go-task still evaluates global `sh:`
+  variables with the validated inputs, so a dry run is not guaranteed inert.
+- Agent-gate refusal is a text scan of task bodies and the `.sh` files they name.
+  An unreadable script refuses the task; a gate reached some other way is only
+  stopped by the `AGENT_SESSION` marker in the child environment.
+- Single-flight locks are per process: fleet-mcp and a standalone tf2mcp, or two
+  fleet-mcp instances, do not exclude each other.
+- Audit argument hashes are 12 hex characters of SHA-256. Values are never
+  stored, but a low-entropy value (an enum member) can be recovered by guessing.
 
 ## Redaction guarantees
 

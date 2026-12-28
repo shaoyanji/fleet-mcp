@@ -62,9 +62,10 @@ and checked for freshness in tests and CI.
 
 The `tasks` toolset is not selected by `FLEET_TOOLSETS=all` (so the counts above
 and `docs/TOOLS.md` are unchanged); it needs an explicit `tasks` entry. Its tools
-are generated lazily from `FLEET_TASKS_ALLOWLIST`, cached on the server, and
-tracked in a name set so `toolsetOf` and the read-only filter treat them like
-built-in tools. See [tasks-toolset.md](tasks-toolset.md).
+are generated from `FLEET_TASKS_ALLOWLIST` at startup, cached on the server
+after a successful build (a failed build is retried with backoff), and tracked
+in a per-Server name set so `toolsetFor` and the read-only filter treat them
+like built-in tools. See [tasks-toolset.md](tasks-toolset.md).
 
 ## Dendritic harness
 
