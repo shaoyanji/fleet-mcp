@@ -1149,3 +1149,17 @@ func TestServiceDeployNotDeployableGuard(t *testing.T) {
 		t.Fatalf("expected not-deployable refusal, got err=%v", err)
 	}
 }
+
+func TestDeployDropinPathNixOSWritable(t *testing.T) {
+	t.Setenv("HOME", "/home/testuser")
+	if got := deployDropinPath("demo.service", "system"); got != "/run/systemd/system/demo.service.d/deploy-manifest.conf" {
+		t.Fatalf("system drop-in path = %q", got)
+	}
+	if got := deployDropinPath("demo.service", "user"); got != "/home/testuser/.config/systemd/user/demo.service.d/deploy-manifest.conf" {
+		t.Fatalf("user drop-in path = %q", got)
+	}
+	t.Setenv("HOME", "")
+	if got := deployDropinPath("demo.service", "user"); !strings.HasPrefix(got, "/") {
+		t.Fatalf("user drop-in path must stay absolute when HOME is unset: %q", got)
+	}
+}
