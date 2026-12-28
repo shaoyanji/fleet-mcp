@@ -81,6 +81,24 @@ document states what it trusts, what it refuses, and what it guarantees.
 - `nixconfig_check` runs one allowlisted read-only gate under a single-flight
   lock and time bound.
 
+## Tasks toolset (opt-in)
+
+- Off by default: `FLEET_TOOLSETS=all` does not select it, and nothing is built
+  or executed until `tasks` is listed explicitly.
+- Only tasks named in the allowlist (`FLEET_TASKS_ALLOWLIST`) become tools.
+  Tasks that call the agent gate are refused, and tool names that collide with
+  an existing tool are skipped.
+- Inputs are the task's `requires` variables only. Values are validated (charset,
+  enum, length, no control characters) and passed through the child environment,
+  because go-task expands templates textually and unvalidated values would
+  allow shell injection. The child is started without a shell.
+- Mutate-mode tools default to `dry_run=true`. `FLEET_READONLY=true` hides them
+  and they are never generated. Calls are single-flight, time-bounded, output
+  capped and redacted with `redactPaneText`.
+- Every call is appended to `FLEET_TASKS_AUDIT_LOG` with hashed argument values.
+- The allowlist is trusted configuration: whoever edits it chooses what the
+  server can run. Treat `tf2mcp.toml` like deployment config.
+
 ## Redaction guarantees
 
 - Every string returned by pane, tree, service and error paths passes

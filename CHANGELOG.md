@@ -7,6 +7,14 @@ All notable changes to fleet-mcp are recorded here. The format follows
 ## [Unreleased]
 
 ### Added
+- Opt-in `tasks` toolset: allowlisted go-task tasks as MCP tools through a
+  vendored copy of tf2mcp (`internal/tf2mcp`, pinned in `VENDORED`, refreshed by
+  `scripts/sync-tf2mcp.sh`). `FLEET_TOOLSETS=all` does not select it; list `tasks`
+  explicitly. Configured by `FLEET_TASKS_ALLOWLIST` (default
+  `$NIXCONFIG_DIR/tf2mcp.toml`) and `FLEET_TASKS_AUDIT_LOG`. Mutate tasks default
+  to `dry_run=true` and are hidden and never built under `FLEET_READONLY=true`.
+  A missing allowlist or `task` binary yields zero tools. See
+  `docs/tasks-toolset.md` (includes migration candidates).
 - Sandbox toolset: GitHub Codespaces lifecycle via `gh` on PATH.
   `sandbox_codespaces` and `sandbox_codespace_probe` are read-only;
   `sandbox_codespace_exec` (async job with `bagua` state), `sandbox_codespace_stop`
