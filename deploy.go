@@ -133,6 +133,7 @@ func deployTools(s *Server) []tool {
 				"also needs FLEET_DEPLOY_ENABLED=true and confirm=true; it acquires the lease, runs the gates, builds, " +
 				"restarts only the manifest units, probes health and rolls back on failure. Refuses hosts outside " +
 				"FLEET_DEPLOY_HOSTS (default manifest defaultHost), the relay host, the system-one host and lumi. " +
+				"FLEET_DEPLOY_SUDO overrides the sudo binary for system drop-ins (NixOS wrappers path). " +
 				"Writes audit JSONL. Mutating: pass dry_run=false and confirm=true to activate.",
 			Schema: obj(map[string]any{
 				"service": pStr("Manifest service name (required)."),
@@ -1942,11 +1943,11 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 				if tmp != nil {
 					_, _ = tmp.WriteString(sv.old)
 					_ = tmp.Close()
-					_, _, _ = s.cmd(20*time.Second, "", nil, "sudo", "-n", "install", "-D", "-m", "0644", tmp.Name(), sv.path)
+					_, _, _ = s.cmd(20*time.Second, "", nil, s.deploySudo(), "-n", "install", "-D", "-m", "0644", tmp.Name(), sv.path)
 					_ = os.Remove(tmp.Name())
 				}
 			} else {
-				_, _, _ = s.cmd(20*time.Second, "", nil, "sudo", "-n", "rm", "-f", sv.path)
+				_, _, _ = s.cmd(20*time.Second, "", nil, s.deploySudo(), "-n", "rm", "-f", sv.path)
 			}
 		}
 		if scope == "user" {
@@ -1955,9 +1956,9 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 				_, _, _ = s.cmd(30*time.Second, "", nil, "systemctl", "--user", "restart", u)
 			}
 		} else {
-			_, _, _ = s.cmd(30*time.Second, "", nil, "sudo", "-n", "systemctl", "daemon-reload")
+			_, _, _ = s.cmd(30*time.Second, "", nil, s.deploySudo(), "-n", "systemctl", "daemon-reload")
 			for _, u := range units {
-				_, _, _ = s.cmd(30*time.Second, "", nil, "sudo", "-n", "systemctl", "restart", u)
+				_, _, _ = s.cmd(30*time.Second, "", nil, s.deploySudo(), "-n", "systemctl", "restart", u)
 			}
 		}
 	}
@@ -1992,7 +1993,7 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 				return nil, fmt.Errorf("service_deploy: drop-in write: %w", err)
 			}
 		} else {
-			oldOut, _, oldErr := s.cmd(15*time.Second, "", nil, "sudo", "-n", "cat", dropin)
+			oldOut, _, oldErr := s.cmd(15*time.Second, "", nil, s.deploySudo(), "-n", "cat", dropin)
 			if oldErr == nil {
 				sv.existed = true
 				sv.old = oldOut
@@ -2005,12 +2006,12 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 			}
 			_, _ = tmp.WriteString(content)
 			_ = tmp.Close()
-			_, code, ierr := s.cmd(20*time.Second, "", nil, "sudo", "-n", "install", "-D", "-m", "0644", tmp.Name(), dropin)
+			installOut, code, ierr := s.cmd(20*time.Second, "", nil, s.deploySudo(), "-n", "install", "-D", "-m", "0644", tmp.Name(), dropin)
 			_ = os.Remove(tmp.Name())
 			if ierr != nil || code != 0 {
 				rollback()
 				release()
-				return nil, fmt.Errorf("service_deploy: drop-in install failed for %s", u)
+				return nil, fmt.Errorf("service_deploy: drop-in install failed for %s: %s", u, redactPaneText(tailTextOnly(installOut)))
 			}
 		}
 		activated = append(activated, sv)
@@ -2019,7 +2020,7 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 	if scope == "user" {
 		daemonArgs = []string{"systemctl", "--user", "daemon-reload"}
 	} else {
-		daemonArgs = []string{"sudo", "-n", "systemctl", "daemon-reload"}
+		daemonArgs = []string{s.deploySudo(), "-n", "systemctl", "daemon-reload"}
 	}
 	if _, code, derr := s.cmd(30*time.Second, "", nil, daemonArgs[0], daemonArgs[1:]...); derr != nil || code != 0 {
 		rollback()
@@ -2038,7 +2039,7 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 		if scope == "user" {
 			out, code, rerr = s.cmd(60*time.Second, "", nil, "systemctl", "--user", "restart", u)
 		} else {
-			out, code, rerr = s.cmd(60*time.Second, "", nil, "sudo", "-n", "systemctl", "restart", u)
+			out, code, rerr = s.cmd(60*time.Second, "", nil, s.deploySudo(), "-n", "systemctl", "restart", u)
 		}
 		if rerr != nil || code != 0 {
 			rollback()
@@ -2094,4 +2095,11 @@ func deployDropinPath(unit, scope string) string {
 	// is root-writable and in systemd's drop-in search path. A deploy pin there is
 	// ephemeral by design: a reboot returns to the declared NixOS generation.
 	return filepath.Join("/run/systemd/system", unit+".d", "deploy-manifest.conf")
+}
+
+func (s *Server) deploySudo() string {
+	if v := strings.TrimSpace(os.Getenv("FLEET_DEPLOY_SUDO")); v != "" {
+		return v
+	}
+	return "sudo"
 }

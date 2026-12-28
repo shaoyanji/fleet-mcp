@@ -1163,3 +1163,15 @@ func TestDeployDropinPathNixOSWritable(t *testing.T) {
 		t.Fatalf("user drop-in path must stay absolute when HOME is unset: %q", got)
 	}
 }
+
+func TestDeploySudoEnvOverride(t *testing.T) {
+	t.Setenv("FLEET_DEPLOY_SUDO", "")
+	s := &Server{}
+	if got := s.deploySudo(); got != "sudo" {
+		t.Fatalf("default sudo = %q", got)
+	}
+	t.Setenv("FLEET_DEPLOY_SUDO", "/run/wrappers/bin/sudo")
+	if got := s.deploySudo(); got != "/run/wrappers/bin/sudo" {
+		t.Fatalf("override sudo = %q", got)
+	}
+}
