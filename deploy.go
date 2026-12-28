@@ -2010,7 +2010,7 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 			if ierr != nil || code != 0 {
 				rollback()
 				release()
-				return nil, fmt.Errorf("service_deploy: drop-in install failed for %s", u)
+				return nil, fmt.Errorf("service_deploy: drop-in install failed for %s: %s", u, redactPaneText(tailTextOnly(out)))
 			}
 		}
 		activated = append(activated, sv)
