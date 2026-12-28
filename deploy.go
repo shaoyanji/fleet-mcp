@@ -2087,5 +2087,8 @@ func deployDropinPath(unit, scope string) string {
 		home, _ := os.UserHomeDir()
 		return filepath.Join(home, ".config", "systemd", "user", unit+".d", "deploy-manifest.conf")
 	}
-	return filepath.Join("/etc/systemd/system", unit+".d", "deploy-manifest.conf")
+	// NixOS generates /etc/systemd/system from /nix/store (read-only); /run/systemd/system
+	// is root-writable and in systemd's drop-in search path. A deploy pin there is
+	// ephemeral by design: a reboot returns to the declared NixOS generation.
+	return filepath.Join("/run/systemd/system", unit+".d", "deploy-manifest.conf")
 }
