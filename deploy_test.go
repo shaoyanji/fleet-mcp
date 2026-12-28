@@ -1138,7 +1138,7 @@ func TestServiceReleaseCheckQuotaFallbackAndRedaction(t *testing.T) {
 func TestServiceDeployNotDeployableGuard(t *testing.T) {
 	manifest := strings.Replace(testManifest, `"deployTask": "services:deploy:demo"`, `"deployable": false, "deployTask": "services:deploy:demo"`, 1)
 	s, _ := newDeployTestServer(t, manifest, testLock(tRev), func(c *Config) { c.DeployEnabled = true })
-	s.execFn = func(time.Duration, string, []string, name string, args ...string) (string, int, error) {
+	s.execFn = func(_ time.Duration, _ string, _ []string, name string, args ...string) (string, int, error) {
 		if name == "git" && len(args) > 0 && args[0] == "status" {
 			return "", 0, nil
 		}
