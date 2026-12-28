@@ -1134,3 +1134,18 @@ func TestServiceReleaseCheckQuotaFallbackAndRedaction(t *testing.T) {
 		t.Fatalf("error leaked a bearer token: %v", err)
 	}
 }
+
+func TestServiceDeployNotDeployableGuard(t *testing.T) {
+	manifest := strings.Replace(testManifest, `"deployTask": "services:deploy:demo"`, `"deployable": false, "deployTask": "services:deploy:demo"`, 1)
+	s, _ := newDeployTestServer(t, manifest, testLock(tRev), func(c *Config) { c.DeployEnabled = true })
+	out, err := callJSON(t, s.toolServiceDeploy, map[string]any{"service": "demo", "dry_run": false, "confirm": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["would_refuse"] != true || !strings.Contains(fmt.Sprint(out["guards"]), "not-deployable") {
+		t.Fatalf("expected not-deployable guard, got %v", out)
+	}
+	if out["deployed"] != nil {
+		t.Fatalf("not-deployable service must not be activated: %v", out)
+	}
+}

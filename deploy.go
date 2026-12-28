@@ -1720,6 +1720,9 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 	if !s.cfg.DeployEnabled {
 		addGuard("deploy-disabled")
 	}
+	if v, ok := entry["deployable"].(bool); ok && !v {
+		addGuard("not-deployable")
+	}
 
 	// Manifest hash vs live flake.lock.
 	hashCheck := map[string]any{"ok": true}
