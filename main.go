@@ -230,6 +230,8 @@ type Server struct {
 	// deployGate and deployProbe are test seams for the deploy toolset.
 	deployGate  func(target, host string) (bool, map[string]any)
 	deployProbe func(url string) (int, error)
+	// deployGHBase is a test seam for the GitHub release watcher.
+	deployGHBase string
 }
 
 func (s *Server) sleep(d time.Duration) {

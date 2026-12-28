@@ -61,8 +61,8 @@ func TestToolsV4Registered(t *testing.T) {
 		t.Fatal(rerr)
 	}
 	ts := res.(map[string]any)["tools"].([]map[string]any)
-	if len(ts) != 79 {
-		t.Fatalf("tools/list = %d, want 79", len(ts))
+	if len(ts) != 80 {
+		t.Fatalf("tools/list = %d, want 80", len(ts))
 	}
 	names := map[string]bool{}
 	for _, tl := range ts {
@@ -276,7 +276,7 @@ tasks:
 `)
 	mk("flake.lock", `{"version":7,"root":"root","nodes":{
  "root":{"inputs":{"nixpkgs":["nixpkgs"],"nixpkgs-netbook":"nixpkgs-netbook"}},
- "nixpkgs":{"locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"0123456789abcdef0123456789abcdef01234567","lastModified":1790000000,"narHash":"sha256-x"},"original":{"owner":"NixOS","repo":"nixpkgs"}},
+ "nixpkgs":{"locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"0123456789abcdef0123456789abcdef01234567","lastModified":1800000000,"narHash":"sha256-x"},"original":{"owner":"NixOS","repo":"nixpkgs"}},
  "nixpkgs-netbook":{"locked":{"type":"github","owner":"NixOS","repo":"nixpkgs","rev":"fedcba9876543210fedcba9876543210fedcba98","ref":"nixos-25.11","lastModified":1700000000,"narHash":"sha256-y"},"original":{"owner":"NixOS","repo":"nixpkgs","ref":"nixos-25.11"}}
 }}`)
 	mk("modules/secrets/apikeys.yaml", "MY_KEY: ENC[AGE]\nsops:\n    version: 3.9.4\n")

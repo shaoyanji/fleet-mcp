@@ -113,7 +113,7 @@ func callJSON(t *testing.T, run func(json.RawMessage) (any, error), v any) (map[
 func TestDeployToolsRegistered(t *testing.T) {
 	all := &Server{cfg: &Config{Toolsets: []string{"all"}}}
 	names := all.toolNames()
-	for _, want := range []string{"service_manifest", "service_hash", "service_manifest_update", "service_deploy"} {
+	for _, want := range []string{"service_manifest", "service_hash", "service_release_check", "service_manifest_update", "service_deploy"} {
 		found := false
 		for _, n := range names {
 			if n == want {
@@ -130,20 +130,20 @@ func TestDeployToolsRegistered(t *testing.T) {
 	if !mutatingTools["service_manifest_update"] || !mutatingTools["service_deploy"] {
 		t.Fatal("deploy mutating tools must be in mutatingTools")
 	}
-	if mutatingTools["service_manifest"] || mutatingTools["service_hash"] {
+	if mutatingTools["service_manifest"] || mutatingTools["service_hash"] || mutatingTools["service_release_check"] {
 		t.Fatal("read-only deploy tools must not be mutating")
 	}
 	ro := &Server{cfg: &Config{Toolsets: []string{"all"}, ReadOnly: true}}
 	roNames := strings.Join(ro.toolNames(), ",")
-	if !strings.Contains(roNames, "service_manifest") || !strings.Contains(roNames, "service_hash") {
+	if !strings.Contains(roNames, "service_manifest") || !strings.Contains(roNames, "service_hash") || !strings.Contains(roNames, "service_release_check") {
 		t.Fatal("read-only mode must keep service_manifest and service_hash")
 	}
 	if strings.Contains(roNames, "service_deploy") || strings.Contains(roNames, "service_manifest_update") {
 		t.Fatal("read-only mode must hide mutating deploy tools")
 	}
 	only := &Server{cfg: &Config{Toolsets: []string{"deploy"}}}
-	if got := len(only.toolNames()); got != 4 {
-		t.Fatalf("deploy toolset alone has %d tools, want 4", got)
+	if got := len(only.toolNames()); got != 5 {
+		t.Fatalf("deploy toolset alone has %d tools, want 5", got)
 	}
 	d := &Server{cfg: &Config{Toolsets: []string{"all"}}}
 	if !containsString(d.activeToolsetsList(), "deploy") {
@@ -964,5 +964,188 @@ func TestDeployHealthURLGuards(t *testing.T) {
 	}
 	if err := validateHealthURL(""); err != nil {
 		t.Fatalf("empty health URL should be allowed (skipped): %v", err)
+	}
+}
+
+func TestServiceReleaseCheckFlakeAndRelease(t *testing.T) {
+	// Stubbed GitHub API: commits on the ref are at tRev2; latest release is v2.0.0.
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/repos/acme/demo/commits"):
+			if r.URL.Query().Get("sha") != "master" {
+				t.Errorf("commit query sha = %q, want master", r.URL.Query().Get("sha"))
+			}
+			fmt.Fprintf(w, `[{"sha":"%s"}]`, tRev2)
+		case r.URL.Path == "/repos/acme/demo/releases/latest":
+			w.Write([]byte(`{"tag_name":"v2.0.0","assets":[{"name":"demo-1.0.0.tar.gz","digest":"sha256:` + tHex + `"}]}`))
+		case r.URL.Path == "/repos/acme/demo/releases/tags/v1.0.0":
+			w.Write([]byte(`{"tag_name":"v1.0.0"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer gh.Close()
+
+	s, _ := newDeployTestServer(t, testManifest, testLock(tRev), func(c *Config) {
+		c.DeployRepos = []string{"acme/demo"}
+	})
+	s.deployGHBase = gh.URL
+	_, s.execFn = stubExec(t, func(name string, args []string) (string, int, error) {
+		switch name {
+		case "nix":
+			if len(args) >= 3 && args[1] == "metadata" {
+				return `{"revision":"` + tRev2 + `","narHash":"` + tNar + `"}`, 0, nil
+			}
+			if len(args) >= 2 && args[0] == "hash" {
+				return tSha2, 0, nil
+			}
+		case "nix-prefetch-url":
+			return "path is '/nix/store/demo-asset'\n0z792h4fi568p37db5730pqhr6mhc5mxcv285k0k09axz3p89acj", 0, nil
+		}
+		return "", 0, fmt.Errorf("unexpected command %s %v", name, args)
+	})
+
+	flake, err := callJSON(t, s.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "flake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flake["current_rev"] != tRev || flake["latest_rev"] != tRev2 {
+		t.Fatalf("flake revs = %v", flake)
+	}
+	if flake["update_available"] != true || flake["matches_manifest"] != false {
+		t.Fatalf("flake update flags = %v", flake)
+	}
+	if flake["computed_hash"] != tNar {
+		t.Fatalf("flake computed_hash = %v, want %v", flake["computed_hash"], tNar)
+	}
+
+	rel, err := callJSON(t, s.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "release"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel["current_tag"] != "v1.0.0" || rel["latest_tag"] != "v2.0.0" {
+		t.Fatalf("release tags = %v", rel)
+	}
+	if rel["update_available"] != true || rel["matches_manifest"] != false {
+		t.Fatalf("release flags = %v", rel)
+	}
+	if rel["computed_hash"] != tSha2 {
+		t.Fatalf("release computed_hash = %v, want %v", rel["computed_hash"], tSha2)
+	}
+
+	// Up-to-date release tag still computes the hash from the tag and matches.
+	rel2, err := callJSON(t, s.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "release", "ref": "v1.0.0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel2["latest_tag"] != "v1.0.0" || rel2["update_available"] != false {
+		t.Fatalf("pinned release flags = %v", rel2)
+	}
+
+	// Manifest must be untouched.
+	b, _ := os.ReadFile(filepath.Join(s.cfg.RepoDir, "taskfiles", "service-manifest.json"))
+	if string(b) != testManifest {
+		t.Fatal("service_release_check must not mutate the manifest")
+	}
+}
+
+func TestServiceReleaseCheckRejections(t *testing.T) {
+	s, _ := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	called := false
+	s.execFn = func(time.Duration, string, []string, string, ...string) (string, int, error) {
+		called = true
+		return "", 0, nil
+	}
+	bad := []map[string]any{
+		{"service": "unknown"},
+		{"service": "../demo"},
+		{"service": "demo/../../etc"},
+		{"service": "demo", "ref": "../evil"},
+		{"service": "demo", "ref": "a/b"},
+		{"service": "demo", "ref": "v1\n"},
+		{"service": "demo", "source": "url"},
+		{"service": "demo", "source": "http://169.254.169.254/"},
+	}
+	for _, args := range bad {
+		if _, err := callJSON(t, s.toolServiceReleaseCheck, args); err == nil {
+			t.Fatalf("expected rejection for %v", args)
+		}
+	}
+	if called {
+		t.Fatal("rejected arguments must not run any command")
+	}
+	s2, _ := newDeployTestServer(t, testManifest, testLock(tRev), func(c *Config) {
+		c.DeployRepos = []string{"acme/other"}
+	})
+	if _, err := callJSON(t, s2.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "flake"}); err == nil || !strings.Contains(err.Error(), "allowlist") {
+		t.Fatalf("expected allowlist refusal, got %v", err)
+	}
+}
+
+func TestServiceReleaseCheckQuotaFallbackAndRedaction(t *testing.T) {
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "API rate limit exceeded", http.StatusForbidden)
+	}))
+	defer gh.Close()
+	s, _ := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	s.deployGHBase = gh.URL
+	_, s.execFn = stubExec(t, func(name string, args []string) (string, int, error) {
+		switch name {
+		case "git":
+			if len(args) >= 3 && args[0] == "ls-remote" {
+				return tRev2 + "\trefs/heads/master\n", 0, nil
+			}
+		case "nix":
+			if len(args) >= 3 && args[1] == "metadata" {
+				return `{"revision":"` + tRev2 + `","narHash":"` + tNar + `"}`, 0, nil
+			}
+		}
+		return "", 0, fmt.Errorf("unexpected command %s %v", name, args)
+	})
+	out, err := callJSON(t, s.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "flake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["latest_rev"] != tRev2 || out["update_available"] != true {
+		t.Fatalf("fallback result = %v", out)
+	}
+	cmds := out["commands"].([]any)
+	found := false
+	for _, c := range cmds {
+		if strings.Contains(c.(string), "git ls-remote") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected git ls-remote fallback in commands: %v", cmds)
+	}
+
+	// Fallback error must be redacted: a bearer token in command stderr never surfaces.
+	s2, _ := newDeployTestServer(t, testManifest, testLock(tRev), nil)
+	s2.deployGHBase = gh.URL
+	s2.execFn = func(time.Duration, string, []string, string, ...string) (string, int, error) {
+		return "Authorization: Bearer " + "dummy" + "tokenxyz", 128, fmt.Errorf("exit 128")
+	}
+	_, err = callJSON(t, s2.toolServiceReleaseCheck, map[string]any{"service": "demo", "source": "flake"})
+	if err == nil {
+		t.Fatal("expected an error when both API and fallback fail")
+	}
+	if strings.Contains(err.Error(), "dummy"+"tokenxyz") {
+		t.Fatalf("error leaked a bearer token: %v", err)
+	}
+}
+
+func TestServiceDeployNotDeployableGuard(t *testing.T) {
+	manifest := strings.Replace(testManifest, `"deployTask": "services:deploy:demo"`, `"deployable": false, "deployTask": "services:deploy:demo"`, 1)
+	s, _ := newDeployTestServer(t, manifest, testLock(tRev), func(c *Config) { c.DeployEnabled = true })
+	s.execFn = func(_ time.Duration, _ string, _ []string, name string, args ...string) (string, int, error) {
+		if name == "git" && len(args) > 0 && args[0] == "status" {
+			return "", 0, nil
+		}
+		return "", 1, fmt.Errorf("unexpected command %s %v", name, args)
+	}
+	_, err := callJSON(t, s.toolServiceDeploy, map[string]any{"service": "demo", "dry_run": false, "confirm": true})
+	if err == nil || !strings.Contains(err.Error(), "not-deployable") {
+		t.Fatalf("expected not-deployable refusal, got err=%v", err)
 	}
 }
