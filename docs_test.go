@@ -33,7 +33,7 @@ func renderToolsDocs(s *Server) string {
 		}
 		kind := "read-only"
 		dryRun := "-"
-		if mutatingTools[tl.Name] {
+		if isMutatingTool(tl.Name) {
 			kind = "mutating"
 			dryRun = "true"
 		}

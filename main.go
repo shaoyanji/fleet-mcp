@@ -97,6 +97,9 @@ type Config struct {
 	DeployHosts    []string
 	DeployRepos    []string
 	DeployAuditLog string
+	// TasksAllowlist and TasksAuditLog configure the opt-in `tasks` toolset.
+	TasksAllowlist string
+	TasksAuditLog  string
 	DeployActor    string
 }
 
@@ -188,6 +191,8 @@ func loadConfig() *Config {
 		DeployEnabled:       envOr("FLEET_DEPLOY_ENABLED", "") == "true",
 		DeployHosts:         envCSV("FLEET_DEPLOY_HOSTS"),
 		DeployRepos:         splitCSVCase(os.Getenv("FLEET_DEPLOY_REPOS")),
+		TasksAllowlist:      strings.TrimSpace(os.Getenv("FLEET_TASKS_ALLOWLIST")),
+		TasksAuditLog:       envOr("FLEET_TASKS_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/tasks-audit.jsonl")),
 		DeployAuditLog:      envOr("FLEET_DEPLOY_AUDIT_LOG", expandHome("~/.local/state/fleet-mcp/deploy-audit.jsonl")),
 		DeployActor:         strings.TrimSpace(os.Getenv("FLEET_DEPLOY_ACTOR")),
 	}
@@ -228,6 +233,9 @@ type Server struct {
 	sbOnce       sync.Once
 	sb           *sandboxManager
 	// deployGate and deployProbe are test seams for the deploy toolset.
+	// tasksOnce/tasksBuilt cache the tools generated from the tasks allowlist.
+	tasksOnce   sync.Once
+	tasksBuilt  []tool
 	deployGate  func(target, host string) (bool, map[string]any)
 	deployProbe func(url string) (int, error)
 	// deployGHBase is a test seam for the GitHub release watcher.
