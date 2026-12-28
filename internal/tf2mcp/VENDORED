@@ -1,4 +1,4 @@
 source: tf2mcp (root package only; no cmd/, tests, testdata or docs)
-commit: 86c4e86bf7e5f1fc468bb6ea928d5505316100c2
-commit_date: 2026-12-28T08:29:14Z
+commit: 344b37c22a2c66a86a14c955691a64f7956e6bd0
+commit_date: 2026-12-28T08:36:59Z
 synced_by: scripts/sync-tf2mcp.sh

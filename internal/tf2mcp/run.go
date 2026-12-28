@@ -1,4 +1,4 @@
-// Code vendored from tf2mcp 86c4e86bf7e5f1fc468bb6ea928d5505316100c2 by scripts/sync-tf2mcp.sh. DO NOT EDIT; re-run the script.
+// Code vendored from tf2mcp 344b37c22a2c66a86a14c955691a64f7956e6bd0 by scripts/sync-tf2mcp.sh. DO NOT EDIT; re-run the script.
 
 package tf2mcp
 
@@ -335,6 +335,17 @@ func (t *toolSpec) checkValue(v VarSpec, s string) error {
 	if !defaultValueRe.MatchString(s) {
 		return fmt.Errorf("argument %q may only contain: %s", v.Name, defaultCharset)
 	}
+	// The charset keeps shell metacharacters out but not argument-position
+	// abuse: a leading "-" reads as an option and ".." climbs out of a
+	// directory. Tasks that need either must opt in with var_pattern.
+	if s[0] == '-' {
+		return fmt.Errorf("argument %q must not start with '-' (use var_pattern to allow it)", v.Name)
+	}
+	for _, seg := range strings.Split(s, "/") {
+		if seg == ".." {
+			return fmt.Errorf("argument %q must not contain a '..' path segment (use var_pattern to allow it)", v.Name)
+		}
+	}
 	return nil
 }
 
@@ -398,6 +409,12 @@ func (e *engine) call(ctx context.Context, t *toolSpec, raw json.RawMessage) (re
 		args = e.taskArgs("--dry", t.task)
 	} else {
 		args = e.taskArgs(t.task)
+	}
+	if t.mode == ModeMutate && !dry {
+		// A dropped client connection must not SIGKILL a real mutation
+		// halfway. Values (the caller label) survive; only cancellation does
+		// not. The server timeout still bounds the run.
+		ctx = context.WithoutCancel(ctx)
 	}
 	cctx, cancel := context.WithTimeout(ctx, e.srv.Timeout)
 	defer cancel()

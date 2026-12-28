@@ -1,4 +1,4 @@
-// Code vendored from tf2mcp 86c4e86bf7e5f1fc468bb6ea928d5505316100c2 by scripts/sync-tf2mcp.sh. DO NOT EDIT; re-run the script.
+// Code vendored from tf2mcp 344b37c22a2c66a86a14c955691a64f7956e6bd0 by scripts/sync-tf2mcp.sh. DO NOT EDIT; re-run the script.
 
 package tf2mcp
 
@@ -175,7 +175,7 @@ func describe(entry TaskEntry, dt *DiscTask) string {
 		}
 	}
 	if entry.Mode == ModeMutate {
-		parts = append(parts, "Mode: mutate (dry_run defaults to true)")
+		parts = append(parts, "Mode: mutate (dry_run defaults to true; a dry run runs no commands but go-task still evaluates global sh: variables)")
 	} else {
 		parts = append(parts, "Mode: read")
 	}
@@ -199,7 +199,7 @@ func (t *toolSpec) schema() map[string]any {
 			p["description"] = "Free text (no control characters or newlines)."
 		default:
 			p["maxLength"] = maxValueLen
-			p["description"] = "Allowed characters: " + defaultCharset
+			p["description"] = "Allowed characters: " + defaultCharset + ". Must not start with '-' or contain a '..' path segment."
 		}
 		props[v.Name] = p
 		required = append(required, v.Name)
