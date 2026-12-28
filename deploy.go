@@ -2085,6 +2085,9 @@ func (s *Server) toolServiceDeploy(args json.RawMessage) (any, error) {
 func deployDropinPath(unit, scope string) string {
 	if scope == "user" {
 		home, _ := os.UserHomeDir()
+		if home == "" {
+			home = "/var/empty"
+		}
 		return filepath.Join(home, ".config", "systemd", "user", unit+".d", "deploy-manifest.conf")
 	}
 	// NixOS generates /etc/systemd/system from /nix/store (read-only); /run/systemd/system
