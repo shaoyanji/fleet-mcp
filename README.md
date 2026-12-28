@@ -128,7 +128,8 @@ Endpoints:
 
 ## Toolsets
 
-`FLEET_TOOLSETS` is a comma-separated list; default `all`.
+`FLEET_TOOLSETS` is a comma-separated list; default `all`. The opt-in `tasks`
+toolset is not part of `all`; list it explicitly (see below).
 
 | Toolset | Tools | Purpose |
 | --- | --- | --- |
@@ -141,6 +142,7 @@ Endpoints:
 | `mail` | 19 | `mail_atlas_*` archive reads and decisions |
 | `appflow` | 15 | `appflow_*` pipeline and postings |
 | `sandbox` | 10 | allowlisted offload hosts (exec, status, logs, cancel) and GitHub Codespaces lifecycle (list, probe, exec, stop, delete) |
+| `tasks` | opt-in | allowlisted go-task tasks as tools, not selected by `all` ([docs/tasks-toolset.md](docs/tasks-toolset.md)) |
 
 75 tools total: 50 read-only, 25 mutating. See [docs/TOOLS.md](docs/TOOLS.md).
 
@@ -176,6 +178,8 @@ variable below (one name or a comma-separated list).
 | `FLEET_TAILNET_DOMAIN` | `tailnet.example` | Default tailnet domain for service URLs |
 | `FLEET_TOOLSETS` | `all` | Comma list of toolsets to register |
 | `FLEET_READONLY` | empty | `true` hides all mutating tools |
+| `FLEET_TASKS_ALLOWLIST` | `$NIXCONFIG_DIR/tf2mcp.toml` | Allowlist for the opt-in `tasks` toolset |
+| `FLEET_TASKS_AUDIT_LOG` | `~/.local/state/fleet-mcp/tasks-audit.jsonl` | `tasks` toolset audit log |
 | `FLEET_LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
 | `FLEET_LOG_FORMAT` | `text` | `text` or `json` (routed through the redactor) |
 | `FLEET_MCP_TAILNET_ALLOW` | `1` | Tailnet peers allowed without token |

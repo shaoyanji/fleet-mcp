@@ -19,8 +19,9 @@ type tool struct {
 	Run    func(args json.RawMessage) (any, error)
 }
 
-// allToolsets is the fixed toolset order (FLEET_TOOLSETS, comma list).
-var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow", "sandbox", "deploy"}
+// allToolsets is the fixed toolset order (FLEET_TOOLSETS, comma list). The
+// `tasks` toolset is opt-in: "all" and the empty default do not select it.
+var allToolsets = []string{"core", "nix", "power", "panes", "leases", "turns", "mail", "appflow", "sandbox", "deploy", "tasks"}
 
 // mutatingTools is the exact set of tools that can change state. They are
 // hidden at registration time when FLEET_READONLY=true.
@@ -68,11 +69,13 @@ func toolsetOf(name string) string {
 }
 
 func toolCatalog(s *Server) []tool {
-	return append(append(append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...), sandboxTools(s)...), deployTools(s)...)
+	built := append(append(append(append(append(append(append(baseTools(s), extraTools(s)...), v4Tools(s)...), v5Tools(s)...), v6Tools(s)...), v7Tools(s)...), sandboxTools(s)...), deployTools(s)...)
+	return append(built, taskTools(s, built)...)
 }
 
 // activeToolsets resolves FLEET_TOOLSETS (default all). Unknown names are
-// ignored; "all" selects every toolset.
+// ignored; "all" selects every toolset except the opt-in `tasks`, which only an
+// explicit `tasks` entry enables.
 func (s *Server) activeToolsets() map[string]bool {
 	out := map[string]bool{}
 	raw := []string{}
@@ -87,9 +90,10 @@ func (s *Server) activeToolsets() map[string]bool {
 	}
 	if all {
 		for _, t := range allToolsets {
-			out[t] = true
+			if !optInToolsets[t] {
+				out[t] = true
+			}
 		}
-		return out
 	}
 	for _, t := range raw {
 		t = strings.ToLower(strings.TrimSpace(t))
@@ -120,10 +124,10 @@ func (s *Server) toolList() []tool {
 	readonly := s.cfg != nil && s.cfg.ReadOnly
 	out := []tool{}
 	for _, tl := range toolCatalog(s) {
-		if !active[toolsetOf(tl.Name)] {
+		if !active[s.toolsetFor(tl.Name)] {
 			continue
 		}
-		if readonly && mutatingTools[tl.Name] {
+		if readonly && s.isMutatingTool(tl.Name) {
 			continue
 		}
 		out = append(out, tl)
