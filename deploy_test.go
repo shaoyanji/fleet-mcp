@@ -1144,14 +1144,8 @@ func TestServiceDeployNotDeployableGuard(t *testing.T) {
 		}
 		return "", 1, fmt.Errorf("unexpected command %s %v", name, args)
 	}
-	out, err := callJSON(t, s.toolServiceDeploy, map[string]any{"service": "demo", "dry_run": false, "confirm": true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if out["would_refuse"] != true || !strings.Contains(fmt.Sprint(out["guards"]), "not-deployable") {
-		t.Fatalf("expected not-deployable guard, got %v", out)
-	}
-	if out["deployed"] != nil {
-		t.Fatalf("not-deployable service must not be activated: %v", out)
+	_, err := callJSON(t, s.toolServiceDeploy, map[string]any{"service": "demo", "dry_run": false, "confirm": true})
+	if err == nil || !strings.Contains(err.Error(), "not-deployable") {
+		t.Fatalf("expected not-deployable refusal, got err=%v", err)
 	}
 }
