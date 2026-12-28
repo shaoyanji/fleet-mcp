@@ -50,7 +50,7 @@ func toolsetOf(name string) string {
 		return "panes"
 	case "fleet_lease":
 		return "leases"
-	case "service_manifest", "service_hash", "service_manifest_update", "service_deploy":
+	case "service_manifest", "service_hash", "service_release_check", "service_manifest_update", "service_deploy":
 		return "deploy"
 	case "sandbox_hosts", "sandbox_exec", "sandbox_status", "sandbox_logs", "sandbox_cancel",
 		"sandbox_codespaces", "sandbox_codespace_probe", "sandbox_codespace_exec", "sandbox_codespace_stop", "sandbox_codespace_delete":

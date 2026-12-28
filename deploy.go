@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -13,6 +14,7 @@ import (
 	"regexp"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -79,6 +81,23 @@ func deployTools(s *Server) []tool {
 				"ref":     pStr("Optional flake ref (branch, tag or 40-hex rev) or release tag."),
 			}, "service"),
 			Run: s.toolServiceHash,
+		},
+		{
+			Name: "service_release_check",
+			Desc: "Check whether a manifest service has a newer upstream release/commit without writing anything. " +
+				"service is required. source=flake|release|auto (default auto). For flake it queries GitHub commits for the " +
+				"manifest repo/ref (git ls-remote fallback when the API is unavailable or rate-limited), compares with the " +
+				"manifest rev and computes narHash at a newer rev via the existing nix flake metadata path. For release it " +
+				"queries GitHub releases/latest (or by ref tag), compares tag and asset sha256 with the manifest release entry " +
+				"and computes the SRI sha256 via the existing nix-prefetch-url path. The repo always comes from the allowlisted " +
+				"manifest source; arbitrary URLs, path traversal and control characters are refused. Bounded to 120 s per " +
+				"command. Read-only, no mutations, no audit.",
+			Schema: obj(map[string]any{
+				"service": pStr("Manifest service name (required)."),
+				"source":  pStr("flake|release|auto (default auto)."),
+				"ref":     pStr("Optional branch/tag/ref or release tag override."),
+			}, "service"),
+			Run: s.toolServiceReleaseCheck,
 		},
 		{
 			Name: "service_manifest_update",
@@ -907,6 +926,289 @@ func (s *Server) toolServiceHash(args json.RawMessage) (any, error) {
 		"ok": true, "service": service, "source": "release", "repo": repo,
 		"tag": tag, "asset": asset, "url": releaseURL, "sha256": sha,
 		"matches_manifest": len(drift) == 0, "drift": drift, "commands": cmds,
+		"note": "read-only: nothing was written",
+	}, nil
+}
+
+// ---- service_release_check -------------------------------------------------
+
+func (s *Server) deployGHGet(ctx context.Context, apiPath string) ([]byte, int, error) {
+	base := strings.TrimRight(strings.TrimSpace(s.deployGHBase), "/")
+	if base == "" {
+		base = "https://api.github.com"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+apiPath, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("User-Agent", "fleet-mcp-deploy/1")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	tok := strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+	if tok == "" {
+		tok = strings.TrimSpace(os.Getenv("GH_TOKEN"))
+	}
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := (&http.Client{Timeout: 15 * time.Second}).Do(req)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer resp.Body.Close()
+	body, rerr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if rerr != nil {
+		return nil, resp.StatusCode, rerr
+	}
+	return body, resp.StatusCode, nil
+}
+
+func (s *Server) githubLatestCommit(repo, ref string) (string, []string, error) {
+	cmds := []string{}
+	if deployHex40Re.MatchString(ref) {
+		return ref, cmds, nil
+	}
+	q := url.Values{}
+	q.Set("per_page", "1")
+	if ref != "" {
+		q.Set("sha", ref)
+	}
+	apiPath := "/repos/" + repo + "/commits?" + q.Encode()
+	cmds = append(cmds, "GET https://api.github.com"+apiPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	body, status, herr := s.deployGHGet(ctx, apiPath)
+	if herr == nil && status == 200 {
+		var rows []struct {
+			SHA string `json:"sha"`
+		}
+		if json.Unmarshal(body, &rows) == nil && len(rows) > 0 && deployHex40Re.MatchString(rows[0].SHA) {
+			return rows[0].SHA, cmds, nil
+		}
+	}
+	refArg := ref
+	if refArg == "" {
+		refArg = "HEAD"
+	}
+	urlArg := "https://github.com/" + repo
+	cmds = append(cmds, "git ls-remote "+urlArg+" "+refArg)
+	out, code, cerr := s.cmd(30*time.Second, "", nil, "git", "ls-remote", urlArg, refArg)
+	if cerr != nil || code != 0 {
+		return "", cmds, fmt.Errorf("github commits query failed (%v) and git ls-remote failed: %v: %s", herr, cerr, redactPaneText(tailTextOnly(out)))
+	}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 1 && deployHex40Re.MatchString(fields[0]) {
+			return strings.ToLower(fields[0]), cmds, nil
+		}
+	}
+	return "", cmds, fmt.Errorf("git ls-remote returned no commit for ref %q", refArg)
+}
+
+func deployLatestTag(tags []string) string {
+	best := ""
+	for _, t := range tags {
+		if !deployRefRe.MatchString(t) {
+			continue
+		}
+		if best == "" || compareReleaseTag(t, best) > 0 {
+			best = t
+		}
+	}
+	return best
+}
+
+func compareReleaseTag(a, b string) int {
+	pa := strings.Split(strings.TrimPrefix(a, "v"), ".")
+	pb := strings.Split(strings.TrimPrefix(b, "v"), ".")
+	for i := 0; i < len(pa) || i < len(pb); i++ {
+		if i >= len(pa) {
+			return -1
+		}
+		if i >= len(pb) {
+			return 1
+		}
+		na, nerr := strconv.Atoi(pa[i])
+		nb, berr := strconv.Atoi(pb[i])
+		if nerr == nil && berr == nil {
+			if na != nb {
+				if na < nb {
+					return -1
+				}
+				return 1
+			}
+			continue
+		}
+		if pa[i] < pb[i] {
+			return -1
+		}
+		if pa[i] > pb[i] {
+			return 1
+		}
+	}
+	return 0
+}
+
+func (s *Server) githubLatestReleaseTag(repo, tag string) (string, []string, error) {
+	cmds := []string{}
+	apiPath := "/repos/" + repo + "/releases/latest"
+	if tag != "" {
+		apiPath = "/repos/" + repo + "/releases/tags/" + url.PathEscape(tag)
+	}
+	cmds = append(cmds, "GET https://api.github.com"+apiPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	body, status, herr := s.deployGHGet(ctx, apiPath)
+	if herr == nil && status == 200 {
+		var rel struct {
+			TagName string `json:"tag_name"`
+		}
+		if json.Unmarshal(body, &rel) == nil && rel.TagName != "" {
+			if v, verr := validateDeployRef(rel.TagName); verr == nil && v != "" {
+				return v, cmds, nil
+			}
+		}
+	}
+	if tag != "" {
+		return tag, cmds, nil
+	}
+	urlArg := "https://github.com/" + repo
+	cmds = append(cmds, "git ls-remote --tags --refs "+urlArg)
+	out, code, cerr := s.cmd(30*time.Second, "", nil, "git", "ls-remote", "--tags", "--refs", urlArg)
+	if cerr != nil || code != 0 {
+		return "", cmds, fmt.Errorf("github release query failed (%v) and git ls-remote failed: %v: %s", herr, cerr, redactPaneText(tailTextOnly(out)))
+	}
+	tags := []string{}
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 {
+			continue
+		}
+		if strings.HasPrefix(fields[1], "refs/tags/") {
+			tags = append(tags, strings.TrimPrefix(fields[1], "refs/tags/"))
+		}
+	}
+	if latest := deployLatestTag(tags); latest != "" {
+		return latest, cmds, nil
+	}
+	return "", cmds, fmt.Errorf("git ls-remote returned no valid release tag")
+}
+
+func (s *Server) toolServiceReleaseCheck(args json.RawMessage) (any, error) {
+	var a struct {
+		Service string `json:"service"`
+		Source  string `json:"source"`
+		Ref     string `json:"ref"`
+	}
+	if err := decodeArgs(args, &a); err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	service, err := validateServiceName(a.Service)
+	if err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	source := strings.ToLower(strings.TrimSpace(a.Source))
+	if source == "" {
+		source = "auto"
+	}
+	if source != "flake" && source != "release" && source != "auto" {
+		return nil, fmt.Errorf("service_release_check: source must be flake, release or auto (got %q)", a.Source)
+	}
+	ref, err := validateDeployRef(a.Ref)
+	if err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	doc, _, err := s.loadManifest()
+	if err != nil {
+		return nil, err
+	}
+	entry, ok := doc.Services[service]
+	if !ok {
+		names := make([]string, 0, len(doc.Services))
+		for n := range doc.Services {
+			names = append(names, n)
+		}
+		sort.Strings(names)
+		return nil, fmt.Errorf("service_release_check: unknown service %q (known: %s)", a.Service, strings.Join(names, ", "))
+	}
+	repo, err := s.serviceRepo(doc, entry)
+	if err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	kind := strings.ToLower(strings.TrimSpace(str(entry, "kind")))
+	if source == "auto" {
+		_, hasRelease := entry["release"]
+		switch {
+		case strings.Contains(kind, "release") && hasRelease:
+			source = "release"
+		case strings.Contains(kind, "flake") || str(entry, "flakeInput") != "":
+			source = "flake"
+		case hasRelease:
+			source = "release"
+		default:
+			source = "flake"
+		}
+	}
+	if source == "flake" {
+		currentRev := str(entry, "rev")
+		refArg := ref
+		if refArg == "" {
+			refArg = str(entry, "ref")
+		}
+		latestRev, cmds, err := s.githubLatestCommit(repo, refArg)
+		if err != nil {
+			return nil, fmt.Errorf("service_release_check: %w", err)
+		}
+		updateAvailable := latestRev != "" && latestRev != currentRev
+		computed := str(entry, "narHash")
+		if updateAvailable {
+			rev, narHash, _, c2, cerr := s.computeFlakeHash(repo, latestRev)
+			cmds = append(cmds, c2...)
+			if cerr != nil {
+				return nil, fmt.Errorf("service_release_check: %w", cerr)
+			}
+			computed = narHash
+			if rev != "" {
+				latestRev = rev
+			}
+		}
+		matches := !updateAvailable && computed == str(entry, "narHash")
+		return map[string]any{
+			"ok": true, "service": service, "source": "flake", "repo": repo,
+			"current_rev": currentRev, "latest_rev": latestRev,
+			"current_tag": "", "latest_tag": "",
+			"update_available": updateAvailable, "computed_hash": computed,
+			"matches_manifest": matches, "commands": cmds,
+			"note": "read-only: nothing was written",
+		}, nil
+	}
+	rel, ok := entry["release"].(map[string]any)
+	if !ok || rel == nil {
+		return nil, fmt.Errorf("service_release_check: service %q has no release entry", service)
+	}
+	currentTag := str(rel, "tag")
+	asset := str(rel, "asset")
+	latestTag, cmds, err := s.githubLatestReleaseTag(repo, ref)
+	if err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	if latestTag == "" {
+		return nil, fmt.Errorf("service_release_check: no release tag found for %q", service)
+	}
+	tagForHash := latestTag
+	sha, releaseURL, c2, err := s.computeReleaseHash(tagForHash, asset, repo)
+	cmds = append(cmds, c2...)
+	if err != nil {
+		return nil, fmt.Errorf("service_release_check: %w", err)
+	}
+	updateAvailable := latestTag != currentTag
+	matches := latestTag == currentTag && sha == str(rel, "sha256")
+	return map[string]any{
+		"ok": true, "service": service, "source": "release", "repo": repo,
+		"current_rev": "", "latest_rev": "",
+		"current_tag": currentTag, "latest_tag": latestTag,
+		"asset": asset, "url": releaseURL,
+		"update_available": updateAvailable, "computed_hash": sha,
+		"matches_manifest": matches, "commands": cmds,
 		"note": "read-only: nothing was written",
 	}, nil
 }

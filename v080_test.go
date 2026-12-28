@@ -16,8 +16,8 @@ import (
 
 func TestToolsetsFilterAndReadonly(t *testing.T) {
 	all := &Server{cfg: &Config{Toolsets: []string{"all"}}}
-	if n := len(all.toolList()); n != 79 {
-		t.Fatalf("all toolsets = %d tools, want 79", n)
+	if n := len(all.toolList()); n != 80 {
+		t.Fatalf("all toolsets = %d tools, want 80", n)
 	}
 	mutating := 0
 	for _, tl := range all.toolList() {
@@ -48,8 +48,8 @@ func TestToolsetsFilterAndReadonly(t *testing.T) {
 		t.Errorf("core toolset = %d tools, want 7", len(names))
 	}
 	ro := &Server{cfg: &Config{Toolsets: []string{"all"}, ReadOnly: true}}
-	if n := len(ro.toolList()); n != 52 {
-		t.Errorf("read-only = %d tools, want 52 (79 - 27 mutating)", n)
+	if n := len(ro.toolList()); n != 53 {
+		t.Errorf("read-only = %d tools, want 53 (80 - 27 mutating)", n)
 	}
 	for _, tl := range ro.toolList() {
 		if mutatingTools[tl.Name] {

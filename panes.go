@@ -75,7 +75,6 @@ var paneRedactPatterns = []struct {
 	re   *regexp.Regexp
 	repl string
 }{
-	{regexp.MustCompile(`(?i)((authorization|bearer|token|secret|passw(or)?d|api[_-]?key|apikey|credential)[ \t]*[=:][ \t]*)[^ \t"']+`), "${1}<redacted>"},
 	{regexp.MustCompile(`(sk|pk|rk)-[A-Za-z0-9_-]{12,}`), "<redacted-key>"},
 	{regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`), "<redacted-gh>"},
 	{regexp.MustCompile(`github_pat_[A-Za-z0-9_]{20,}`), "<redacted-gh>"},
@@ -83,6 +82,8 @@ var paneRedactPatterns = []struct {
 	{regexp.MustCompile(`AKIA[0-9A-Z]{16}`), "<redacted-aws>"},
 	{regexp.MustCompile(`eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`), "<redacted-jwt>"},
 	{regexp.MustCompile(`-----BEGIN [A-Z ]*PRIVATE KEY-----`), "<redacted-private-key>"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic)[ 	]+[A-Za-z0-9._~+/=-]{6,}`), "${1} <redacted>"},
+	{regexp.MustCompile(`(?i)((authorization|bearer|token|secret|passw(or)?d|api[_-]?key|apikey|credential)[ 	]*[=:][ 	]*)[^ 	"']+`), "${1}<redacted>"},
 	{regexp.MustCompile(`\b[0-9a-f]{40,}\b`), "<redacted-hex>"},
 	{regexp.MustCompile(`\b[A-Za-z0-9+/]{44,}={0,2}\b`), "<redacted-b64>"},
 }
